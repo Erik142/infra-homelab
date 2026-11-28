@@ -68,6 +68,11 @@
       "allowedVersions": "/^15-rootless$/"
     },
     {
+      "description": "Ubuntu base of the hosted-style runner job image: stay on 24.04 (GitHub ubuntu-latest). 26.10 ships uutils coreutils, whose tail fails on /dev/null in rootless job containers and breaks every job. Change this rule deliberately after testing a job run on the new base.",
+      "matchPackageNames": ["docker.io/library/ubuntu"],
+      "allowedVersions": "/^24\\.04$/"
+    },
+    {
       "description": "Postgres: minor/patch only, no major upgrades (needs a dump/restore)",
       "matchPackageNames": ["docker.io/library/postgres"],
       "matchUpdateTypes": ["major"],
