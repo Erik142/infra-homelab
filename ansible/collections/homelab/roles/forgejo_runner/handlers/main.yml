@@ -14,3 +14,15 @@
   when:
     - not ansible_check_mode
     - not (forgejo_runner_skip_runtime | default(false) | bool)
+
+- name: Reload systemd for the runner user manager
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+# Restarting the user manager stops the runner and any job it runs. Only the drop-in
+# change triggers it, so this is a one-time restart when the setting first applies.
+- name: Restart the runner user manager
+  ansible.builtin.systemd:
+    name: "user@{{ forgejo_runner_uid }}.service"
+    state: restarted
+  when: not ansible_check_mode
