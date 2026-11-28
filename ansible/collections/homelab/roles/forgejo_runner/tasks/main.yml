@@ -60,6 +60,32 @@
     creates: "/var/lib/systemd/linger/{{ forgejo_runner_user }}"
   when: not forgejo_runner_skip_runtime | bool
 
+# openSUSE ships DefaultMemoryAccounting=no (systemd-default-settings). Without the
+# memory controller in the runner's user slice, rootless job containers fail to start
+# with "memory.swap.max: no such file or directory". Scope the setting to the runner's
+# user manager only.
+- name: Create the user manager drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/user@.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Enable memory accounting for the runner's user manager
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/user@.service.d/90-forgejo-runner-memory.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Service]
+      MemoryAccounting=yes
+  register: forgejo_runner_memory_dropin
+  notify:
+    - Reload systemd for the runner user manager
+    - Restart the runner user manager
+
 - name: Start the forgejo-runner user manager
   ansible.builtin.systemd:
     name: "user@{{ forgejo_runner_uid }}.service"
