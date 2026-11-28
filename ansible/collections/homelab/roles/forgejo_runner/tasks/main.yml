@@ -60,27 +60,33 @@
     creates: "/var/lib/systemd/linger/{{ forgejo_runner_user }}"
   when: not forgejo_runner_skip_runtime | bool
 
-# openSUSE ships DefaultMemoryAccounting=no (systemd-default-settings). Without the
-# memory controller in the runner's user slice, rootless job containers fail to start
-# with "memory.swap.max: no such file or directory". Scope the setting to the runner's
-# user manager only.
-- name: Create the user manager drop-in directory
+# openSUSE ships DefaultMemoryAccounting=no (systemd-default-settings). Without memory
+# accounting on the runner's user slice and manager, rootless job containers fail to
+# start with "memory.swap.max: no such file or directory". Two drop-ins: the user
+# manager and the user slice. Scoped to the users' slices, not the whole host.
+- name: Create the user manager and user slice drop-in directories
   ansible.builtin.file:
-    path: /etc/systemd/system/user@.service.d
+    path: "{{ item }}"
     state: directory
     owner: root
     group: root
     mode: "0755"
+  loop:
+    - /etc/systemd/system/user@.service.d
+    - /etc/systemd/system/user-.slice.d
 
-- name: Enable memory accounting for the runner's user manager
+- name: Enable memory accounting for the runner's user manager and slice
   ansible.builtin.copy:
-    dest: /etc/systemd/system/user@.service.d/90-forgejo-runner-memory.conf
+    dest: "{{ item.dest }}"
     owner: root
     group: root
     mode: "0644"
     content: |
       [Service]
       MemoryAccounting=yes
+  loop:
+    - { dest: /etc/systemd/system/user@.service.d/90-forgejo-runner-memory.conf }
+    - { dest: /etc/systemd/system/user-.slice.d/90-forgejo-runner-memory.conf }
   register: forgejo_runner_memory_dropin
   notify:
     - Reload systemd for the runner user manager
