@@ -6,7 +6,7 @@
 # Semaphore. The container image comes from the Forgejo registry on the NAS.
 
 # --- Image --------------------------------------------------------------------
-hush_image: git.de.int.wahlberger.dev/erikwahlberger/hush:1.4.0
+hush_image: git.de.int.wahlberger.dev/erikwahlberger/hush:1.4.1
 # Registry login user. The token is the Forgejo token with read:package only,
 # passed in as hush_forgejo_pull_token (vault_hush_forgejo_pull_token).
 hush_registry: git.de.int.wahlberger.dev
@@ -185,35 +185,39 @@ hush_config:
   hosts:
     ops.de.wahlberger.dev:
       # Kuma's Hush monitor reports under this host name (its URL host).
-      aliases: [ops, hush.de.int.wahlberger.dev]
-      up_check: {source: kuma, check: ops ping}
+      # Kuma service monitors report under their URL host (Hush, Semaphore).
+      aliases: [ops, hush.de.int.wahlberger.dev, semaphore.de.int.wahlberger.dev]
+      up_check: {source: kuma, check: ops.de.int.wahlberger.dev}
       # grace: was absent in v1 (used rules.grace); kept at 5m explicitly (see brief).
       grace: 5m
       services:
-        hush: {}
+        hush: {aliases: [Hush]}
         caddy: {always_notify: true}
-        semaphore: {}
+        semaphore: {aliases: [Semaphore]}
         restic-backup: {}
     edge.de.wahlberger.dev:
-      aliases: [edge]
-      up_check: {source: kuma, check: cloud ping}
+      # Kuma service monitors report under their URL host (Pocket ID, FreshRSS).
+      aliases: [edge, id.wahlberger.dev, rss.wahlberger.dev]
+      # No up_check: Uptime Kuma runs on this VM and cannot ping itself, so there is no host monitor.
       # grace: was absent in v1 (used rules.grace); kept at 5m explicitly (see brief).
       grace: 5m
       services:
-        pocket-id: {always_notify: true}
+        pocket-id: {always_notify: true, aliases: [Pocket ID]}
         uptime-kuma: {}
-        freshrss: {}
+        freshrss: {aliases: [FreshRSS]}
         restic-backup: {}
     nas.de.int.wahlberger.dev:
-      aliases: [nas]
-      up_check: {source: kuma, check: nas ping}
-      grace: 5m
+      # Kuma service monitors report under their URL host (Paperless NGX, Immich, Tandoor).
+      aliases: [nas, docs.de.int.wahlberger.dev, photos.de.int.wahlberger.dev, recipes.de.int.wahlberger.dev]
+      up_check: {source: kuma, check: nas.de.int.wahlberger.dev}
+      # Longer than a ~5 min outage: host-down problems and their dependants are held for this.
+      grace: 10m
       services:
         btrfs-scrub: {always_notify: true}
         samba: {aliases: [smb]}
-        tandoor: {}
-        paperless: {}
-        immich: {}
+        tandoor: {aliases: [Tandoor]}
+        paperless: {aliases: [Paperless NGX]}
+        immich: {aliases: [Immich]}
         homepage: {}
     # TrueNAS SCALE at Boras. Its alerts name the host brasseserver; its Kuma monitor
     # reports under the URL host, so both names are aliases of this host.
@@ -225,6 +229,7 @@ hush_config:
         truenas-state: {}
     ci.de.wahlberger.dev:
       aliases: [ci]
+      up_check: {source: kuma, check: ci.de.int.wahlberger.dev}
       grace: 5m
   maintenance:
     max_duration: 2h
