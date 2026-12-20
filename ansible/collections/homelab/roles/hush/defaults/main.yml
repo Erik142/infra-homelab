@@ -198,8 +198,7 @@ hush_config:
     edge.de.wahlberger.dev:
       # Kuma service monitors report under their URL host (Pocket ID, FreshRSS).
       aliases: [edge, id.wahlberger.dev, rss.wahlberger.dev]
-      # TODO: "cloud ping" matches no Kuma monitor. Set the real monitor name of the edge VM.
-      up_check: {source: kuma, check: cloud ping}
+      # No up_check: Uptime Kuma runs on this VM and cannot ping itself, so there is no host monitor.
       # grace: was absent in v1 (used rules.grace); kept at 5m explicitly (see brief).
       grace: 5m
       services:
