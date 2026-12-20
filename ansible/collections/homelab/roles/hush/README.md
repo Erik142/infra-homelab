@@ -17,7 +17,7 @@ In `collections/homelab/playbooks/ops.yml` after `semaphore`. SH-FR-13 was amend
 | `hush_alert_recipient` | group_vars | E-mail address Hush sends to. |
 | `hush_heartbeat_url` | Healthchecks.io check | Replaces the REPLACE placeholder. |
 | `hush_allowed_groups` | Pocket ID | Groups whose members may log in (`hush_admins`). Must not be empty. |
-| `hush_image` | defaults | `git.de.int.wahlberger.dev/erikwahlberger/hush:1.3.0`. |
+| `hush_image` | defaults | `git.de.int.wahlberger.dev/erikwahlberger/hush:1.4.1`. |
 
 The role refuses to run while any input is empty or still holds a `REPLACE`
 placeholder.
