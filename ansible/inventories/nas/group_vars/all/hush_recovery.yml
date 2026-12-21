@@ -1,7 +1,11 @@
 ---
 # Long-running units on this host with OnFailure=notify-failure@%n.service. Read by
 # wahlberger.homelab.hush_recovery. Every such unit must be listed (see CLAUDE.md).
-hush_recovery_units:
+# step-ca.service only while step_ca_enabled: a unit that does not run here must not be
+# listed (its reload watchdog is a oneshot and is never listed).
+hush_recovery_units: >-
+  {{ hush_recovery_units_base + (['step-ca.service'] if step_ca_enabled | default(false) | bool else []) }}
+hush_recovery_units_base:
   - beszel-agent.service
   - caddy.service
   - forgejo.service

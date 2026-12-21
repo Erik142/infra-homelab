@@ -1,0 +1,21 @@
+---
+# step-ca, the SSH certificate authority on nas (reqs/ssh-certificates-step-ca.md
+# FR-01..09, 42, 43, 49, 51..56, 64). Off until step_ca_enabled (rollout phase P1).
+# Applied from the workstation only: Semaphore templates skip the step_ca tag (FR-19).
+- name: Deploy the CA
+  when: step_ca_enabled | bool
+  block:
+    - name: Validate the inputs (before any change)
+      ansible.builtin.import_tasks: validate.yml
+
+    - name: Create the CA account
+      ansible.builtin.import_tasks: account.yml
+
+    - name: Write the configuration, certificates, keys and passwords
+      ansible.builtin.import_tasks: files.yml
+
+    - name: Deploy the CA container and the reload watchdog
+      ansible.builtin.import_tasks: service.yml
+
+    - name: Check the running CA against the contract
+      ansible.builtin.import_tasks: check.yml

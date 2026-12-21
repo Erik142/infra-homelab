@@ -1,0 +1,40 @@
+---
+# step-ca, the SSH certificate authority (step_ca role; reqs/ssh-certificates-step-ca.md).
+# The CA URL, root fingerprint, active SSH CA public keys, principals and source lists
+# come from the shared contract (ssh_ca.yml in this directory). Port and allowed
+# sources: vars.yml (firewall section).
+#
+# Rollout phase P1 turns this on, after the key ceremony (P0) filled every value below.
+# While enabled, an empty value fails the run before any change, naming the variable.
+# Applied from the workstation only: Semaphore's nas template skips the step_ca tag.
+step_ca_enabled: false
+
+# --- Key ceremony output (scripts/ssh-ca-ceremony.py) -------------------------------
+# public/root_ca.crt and public/intermediate_ca.crt (PEM, block scalars).
+step_ca_root_certificate: ""
+step_ca_intermediate_certificate: ""
+# vault-nas/: the encrypted intermediate and active SSH CA keys and their passwords.
+step_ca_intermediate_key: "{{ vault_step_ca_intermediate_key | default('') }}"
+step_ca_intermediate_password: "{{ vault_step_ca_intermediate_password | default('') }}"
+step_ca_ssh_user_ca_key: "{{ vault_step_ca_ssh_user_ca_key | default('') }}"
+step_ca_ssh_user_ca_password: "{{ vault_step_ca_ssh_user_ca_password | default('') }}"
+step_ca_ssh_host_ca_key: "{{ vault_step_ca_ssh_host_ca_key | default('') }}"
+step_ca_ssh_host_ca_password: "{{ vault_step_ca_ssh_host_ca_password | default('') }}"
+# public/semaphore_provisioner.pub.json (paste the JSON object as is) and .key.jwe.
+# Their passwords are not on nas: Semaphore's is in the ops Vault (BR-09), the host
+# bootstrap one in 1Password only (FR-57).
+step_ca_semaphore_provisioner_key: {}
+step_ca_semaphore_provisioner_encrypted_key: ""
+# public/host_bootstrap_provisioner.pub.json and .key.jwe.
+step_ca_host_bootstrap_provisioner_key: {}
+step_ca_host_bootstrap_provisioner_encrypted_key: ""
+
+# --- Owner login through Pocket ID (edge) -----------------------------------------
+# Pocket ID client "step-ca": callback URL http://127.0.0.1:10000, restricted to the
+# owner's group (A3). Created in Pocket ID's UI (runbook).
+step_ca_oidc_configuration_endpoint: "https://id.wahlberger.dev/.well-known/openid-configuration"
+step_ca_oidc_client_id: ""
+step_ca_oidc_client_secret: "{{ vault_step_ca_oidc_client_secret | default('') }}"
+# The owner's Pocket ID subject (`sub` claim) and email (certificate key ID).
+step_ca_owner_subject: ""
+step_ca_owner_email: ""
