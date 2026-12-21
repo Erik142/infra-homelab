@@ -1,0 +1,57 @@
+---
+# Runs once before converge. Gives the container what a real host already has:
+#  - the owner's account (created at initial provisioning on a real host),
+#  - the hardened sshd_config of the security role (drop-in Include at the end, AllowUsers,
+#    AuthenticationMethods publickey), so certificate trust is tested on the real base,
+#  - a test source address inside the nas owner row (10.10.0.0/16) on the loopback
+#    interface; clients bind to it with `ssh -b`,
+#  - a stand-in for the Semaphore container's unit (a Podman Quadlet on ops, no Podman
+#    here): converge_semaphore.yml applies the semaphore role's certificate tasks, whose
+#    restart handler needs a semaphore.service.
+- name: Prepare the ssh-certs container
+  # molecule's tags option applies to every playbook it runs; untagged tasks would be filtered.
+  tags: [always]
+  hosts: all
+  become: true
+  gather_facts: true
+  vars:
+    ssh_certs_test_sources:
+      - 10.10.254.10
+  tasks:
+    - name: Create the owner's account
+      ansible.builtin.user:
+        name: erikwahlberger
+        shell: /bin/bash
+        create_home: true
+
+    - name: Read the loopback addresses
+      ansible.builtin.command: ip -4 -o addr show dev lo
+      register: ssh_certs_lo
+      changed_when: false
+
+    - name: Add the test source addresses to the loopback interface
+      ansible.builtin.command: "ip addr add {{ item }}/32 dev lo"
+      loop: "{{ ssh_certs_test_sources }}"
+      when: (' ' ~ item ~ '/32') not in ssh_certs_lo.stdout
+      changed_when: true
+
+    - name: Harden sshd like a real host (security role, sshd part only)
+      ansible.builtin.import_role:
+        name: wahlberger.homelab.security
+        tasks_from: sshd
+
+    - name: Install a stand-in for the Semaphore container's unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/semaphore.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Stand-in for the Semaphore container (molecule ssh-certs)
+          [Service]
+          ExecStart=/bin/sleep infinity
+
+    - name: Load the stand-in unit
+      ansible.builtin.systemd:
+        daemon_reload: true

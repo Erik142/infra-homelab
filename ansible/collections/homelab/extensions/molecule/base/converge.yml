@@ -15,3 +15,5 @@
     - role: wahlberger.homelab.netcup_network
     - role: wahlberger.homelab.cloudflare_dns
     - role: wahlberger.homelab.restic_backup
+    # Semaphore's certificate issuance with a stub CA: its inputs only (FR-17).
+    - role: wahlberger.homelab.semaphore_ssh_cert

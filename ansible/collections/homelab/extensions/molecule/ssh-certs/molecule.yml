@@ -1,0 +1,70 @@
+---
+# SSH certificate scenario (reqs/ssh-certificates-step-ca.md): a real step-ca binary,
+# sshd and the step client in one systemd container. Runs the roles step_ca,
+# ssh_certificates and semaphore_ssh_cert (molecule's tags option) through
+# converge.yml, which imports one converge playbook per area:
+#   converge_ca.yml         the CA (T-06; until then a throwaway step-ca of its own)
+#   converge_trust.yml      sshd trust (T-07) and host certificates (T-08)
+#   converge_semaphore.yml  Semaphore's certificate issuance (T-09)
+# verify.yml imports verify_{ca,trust,hostcert,semaphore,e2e}.yml the same way.
+#
+# Run from ansible/:  scripts/molecule.sh ssh-certs
+# Image (base image first):
+#   docker build -t homelab-molecule:tumbleweed collections/homelab/extensions/molecule/build
+#   docker build -t homelab-molecule:ssh-certs collections/homelab/extensions/molecule/ssh-certs/build
+#
+# The instance is in group nas and reads nas' real non-secret group_vars (rendered by
+# scripts/molecule-inventory.py), so the shared contract inventories/shared/ssh_ca.yml
+# is the one the hosts read. Values that only exist at test time (the throwaway CA's
+# keys) are set as facts by the converge playbooks.
+dependency:
+  name: galaxy
+  options:
+    requirements-file: ${MOLECULE_PROJECT_DIRECTORY}/molecule/requirements.yml
+driver:
+  name: docker
+platforms:
+  - name: ssh-certs-instance
+    image: homelab-molecule:ssh-certs
+    pre_build_image: true
+    privileged: true
+    cgroupns_mode: host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      - /run
+      - /run/lock
+    command: /usr/lib/systemd/systemd
+    groups:
+      - nas
+provisioner:
+  name: ansible
+  options:
+    # Applies to every playbook molecule runs (prepare and verify plays are tagged always).
+    # ssh_host_cert_bootstrap: converge issues the host certificate like a workstation
+    # run, so idempotence proves a valid one is not reissued (NFR-05).
+    tags: step_ca,ssh_certificates,semaphore_ssh_cert,ssh_host_cert_bootstrap
+    # Replaces molecule's default skip list, so keep molecule-notest and notest.
+    skip-tags: molecule-notest,notest
+  inventory:
+    links:
+      group_vars: ${MOLECULE_PROJECT_DIRECTORY}/molecule/.generated/nas/group_vars
+      host_vars: ${MOLECULE_SCENARIO_DIRECTORY}/inventory/host_vars
+  env:
+    ANSIBLE_CALLBACKS_ENABLED: ansible.posix.profile_tasks
+    ANSIBLE_COLLECTIONS_PATH: ${MOLECULE_PROJECT_DIRECTORY}/../../../collections:~/.ansible/collections
+    ANSIBLE_VAULT_PASSWORD_FILE: ${MOLECULE_SCENARIO_DIRECTORY}/../base/inventory/dummy-vault-pass
+    ANSIBLE_VAULT_IDENTITY_LIST: "lint@${MOLECULE_SCENARIO_DIRECTORY}/../base/inventory/dummy-vault-pass"
+verifier:
+  name: ansible
+scenario:
+  test_sequence:
+    # Destroy first: a leftover instance record from an interrupted run would be reused.
+    - destroy
+    - create
+    - prepare
+    - converge
+    # test_second_converge_no_changes (NFR-05): the second converge must report 0 changed.
+    - idempotence
+    - verify
+    - destroy

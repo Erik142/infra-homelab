@@ -1,0 +1,12 @@
+---
+# One verify playbook per area, owned by the task named in each file.
+- name: Verify the CA
+  ansible.builtin.import_playbook: verify_ca.yml
+- name: Verify sshd certificate trust
+  ansible.builtin.import_playbook: verify_trust.yml
+- name: Verify host certificates
+  ansible.builtin.import_playbook: verify_hostcert.yml
+- name: Verify Semaphore's certificate issuance
+  ansible.builtin.import_playbook: verify_semaphore.yml
+- name: Verify end to end
+  ansible.builtin.import_playbook: verify_e2e.yml

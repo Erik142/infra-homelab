@@ -9,3 +9,6 @@ ssh_authorized_keys_user: root
 # Renders the runner's config and Quadlet only. The rootless Podman it runs under and
 # the ZeroTier route it needs are not in a container.
 forgejo_runner_skip_runtime: true
+# Test-only break-glass key (private half discarded when generated). The real key is
+# empty until the offline key ceremony (P0), and the role fails every run without one (FR-32).
+ssh_authorized_keys_break_glass_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAgrIQqtYL13W0fWn0GFsb8JVjWeT5oJgOLp0xNrP16N molecule-break-glass-ci-never-used"

@@ -1,0 +1,17 @@
+# Test image of the ssh-certs scenario: the shared molecule image plus
+#  - step-ca, copied from the image digest the production Quadlet runs (T-01 spike:
+#    Smallstep CA 0.31.0, a static binary), so the scenario runs the real CA binary
+#    without Podman, and
+#  - step-cli from the openSUSE OSS repo, the same package the hosts install.
+# Build the base image first, then:
+#   docker build -t homelab-molecule:tumbleweed collections/homelab/extensions/molecule/build
+#   docker build -t homelab-molecule:ssh-certs collections/homelab/extensions/molecule/ssh-certs/build
+ARG BASE_IMAGE=homelab-molecule:tumbleweed
+FROM docker.io/smallstep/step-ca@sha256:6ff9152b060fda4002b866be24f483d2ec306e73ddcf5be7a6b0dea0c4da296a AS step-ca
+
+FROM ${BASE_IMAGE}
+COPY --from=step-ca /usr/local/bin/step-ca /usr/local/bin/step-ca
+RUN zypper --non-interactive install --no-recommends step-cli && \
+    zypper clean --all && \
+    /usr/local/bin/step-ca version && \
+    step version

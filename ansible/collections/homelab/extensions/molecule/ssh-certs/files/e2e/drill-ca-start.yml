@@ -1,0 +1,111 @@
+---
+# Start a second step-ca from a copy of the running CA's data directory and passwords
+# (verify_e2e.yml drills), outside the scenario's CA: the restore drill of FR-45 and the
+# rotation drills of FR-40/61. Only the port differs from production (ca.json `address`;
+# step-ca has no flag for it) and the data directory's location, which ca.json names.
+#
+# Variables: dca_name, dca_port, dca_user_standby / dca_host_standby (bool, default
+# false): make the ceremony's standby SSH CA key the CA's signing key, like changing the
+# Vault values and restarting. Sets dca_started_at (epoch seconds) before the copy.
+- name: Note the start time ({{ dca_name }})
+  ansible.builtin.command: date +%s.%N
+  register: dca_clock
+  changed_when: false
+
+- name: Keep the start time ({{ dca_name }})
+  ansible.builtin.set_fact:
+    dca_started_at: "{{ dca_clock.stdout | float }}"
+    dca_root: "/var/lib/molecule-drill-{{ dca_name }}"
+
+- name: Create the copy's directory ({{ dca_name }})
+  ansible.builtin.file:
+    path: "{{ dca_root }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Copy the CA data directory and the key passwords ({{ dca_name }})
+  ansible.builtin.command:
+    argv: [cp, -a, "{{ item.src }}", "{{ item.dest }}"]
+    creates: "{{ item.dest }}"
+  loop:
+    - {src: "{{ e2e_ca_dir }}/", dest: "{{ dca_root }}/data"}
+    - {src: /etc/step-ca/, dest: "{{ dca_root }}/pw"}
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Point the copy's ca.json at the copy ({{ dca_name }})
+  ansible.builtin.replace:
+    path: "{{ dca_root }}/data/config/ca.json"
+    regexp: "{{ item.regexp }}"
+    replace: "{{ item.replace }}"
+  loop:
+    - {regexp: '/mnt/containers/step-ca', replace: "{{ dca_root }}/data"}
+    - {regexp: '"address": ":9000"', replace: '"address": ":{{ dca_port }}"'}
+
+- name: Use the standby user CA key ({{ dca_name }})
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    remote_src: true
+    owner: root
+    group: step-ca
+    mode: "{{ item.mode }}"
+  loop:
+    - {src: "{{ e2e_ceremony }}/onepassword-only/ssh_user_ca_standby.key", dest: "{{ dca_root }}/data/secrets/ssh_user_ca_key", mode: "0440"}
+    - {src: "{{ e2e_ceremony }}/onepassword-only/ssh_user_ca_standby.password", dest: "{{ dca_root }}/pw/ssh_user_ca.password", mode: "0440"}
+    - {src: "{{ e2e_ceremony }}/public/ssh_user_ca_standby.pub", dest: "{{ dca_root }}/data/certs/ssh_user_ca_key.pub", mode: "0644"}
+  loop_control:
+    label: "{{ item.dest }}"
+  when: dca_user_standby | default(false) | bool
+
+- name: Use the standby host CA key ({{ dca_name }})
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    remote_src: true
+    owner: root
+    group: step-ca
+    mode: "{{ item.mode }}"
+  loop:
+    - {src: "{{ e2e_ceremony }}/onepassword-only/ssh_host_ca_standby.key", dest: "{{ dca_root }}/data/secrets/ssh_host_ca_key", mode: "0440"}
+    - {src: "{{ e2e_ceremony }}/onepassword-only/ssh_host_ca_standby.password", dest: "{{ dca_root }}/pw/ssh_host_ca.password", mode: "0440"}
+    - {src: "{{ e2e_ceremony }}/public/ssh_host_ca_standby.pub", dest: "{{ dca_root }}/data/certs/ssh_host_ca_key.pub", mode: "0644"}
+  loop_control:
+    label: "{{ item.dest }}"
+  when: dca_host_standby | default(false) | bool
+
+- name: Describe the copy as a unit ({{ dca_name }})
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/molecule-drill-{{ dca_name }}.service"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=ssh-certs verify_e2e.yml drill CA {{ dca_name }} (copy of the CA data, port {{ dca_port }})
+      [Service]
+      Type=exec
+      User=step-ca
+      Group=step-ca
+      Environment=STEPPATH={{ dca_root }}/data
+      ExecStart=/usr/local/bin/step-ca {{ dca_root }}/data/config/ca.json \
+        --password-file {{ dca_root }}/pw/intermediate_ca.password \
+        --ssh-user-password-file {{ dca_root }}/pw/ssh_user_ca.password \
+        --ssh-host-password-file {{ dca_root }}/pw/ssh_host_ca.password
+
+- name: Start the copy ({{ dca_name }})
+  ansible.builtin.systemd:
+    name: "molecule-drill-{{ dca_name }}.service"
+    daemon_reload: true
+    state: restarted
+
+- name: Wait until the copy answers ({{ dca_name }})
+  ansible.builtin.command:
+    argv: [step, ca, health, "--ca-url=https://127.0.0.1:{{ dca_port }}", "--root={{ e2e_ca_dir }}/certs/root_ca.crt"]
+  register: dca_health
+  changed_when: false
+  retries: 30
+  delay: 1
+  until: dca_health.rc == 0 and dca_health.stdout is search('ok')

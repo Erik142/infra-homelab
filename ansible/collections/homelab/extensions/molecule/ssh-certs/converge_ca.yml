@@ -1,0 +1,254 @@
+---
+# The CA (T-06): the real step_ca role, as on nas, run by the image's step-ca binary.
+#
+# Test inputs, all throwaway and generated inside the container:
+#  - the key ceremony (scripts/ssh-ca-ceremony.py, the real script) supplies every key,
+#    certificate, JWK and password in the formats the inventory takes;
+#  - a fake OIDC issuer on 127.0.0.1:8085 (discovery + JWKS) stands in for Pocket ID,
+#    and /usr/local/bin/molecule-owner-token mints its ID tokens;
+#  - a systemd generator stands in for Podman's Quadlet (files/ca/quadlet-standin-generator.py):
+#    the role renders the real step-ca.container, the container role starts
+#    step-ca.service, and the generator turns the Quadlet into a unit that runs its Exec=
+#    with the image's step-ca binary and the Quadlet's user, volumes and hardening;
+#  - notify-failure@ / notify-failure-immediate@ stand-ins log to /var/log/molecule-notify-failure.log.
+#
+# Interface for the other scenario playbooks (converge_trust.yml, verify_*.yml):
+#  - /var/lib/molecule-step-ca -> the CA data directory (certs/root_ca.crt,
+#    certs/ssh_user_ca_key.pub, certs/ssh_host_ca_key.pub);
+#  - CA at https://127.0.0.1:9000, provisioners owner, semaphore, host-bootstrap, sshpop;
+#  - /root/ssh-certs-ceremony: the ceremony output (provisioner passwords:
+#    vault-ops/semaphore_provisioner.password, onepassword-only/host_bootstrap_provisioner.password);
+#  - molecule-owner-token [sub] [email_verified] [email]: an owner token for `step ssh certificate --token`.
+- name: Prepare the CA's test inputs
+  hosts: all
+  become: true
+  gather_facts: false
+  tags: [step_ca]
+  vars:
+    ca_ceremony_dir: /root/ssh-certs-ceremony
+    ca_oidc_dir: /var/lib/molecule-oidc
+    ca_oidc_issuer: http://127.0.0.1:8085
+    ca_scripts: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/../../../scripts"
+    ca_owner_sub: molecule-owner-sub-0001
+    ca_owner_email: owner@molecule.test
+    ca_client_id: molecule-step-ca
+  tasks:
+    # --- Quadlet and notify-failure stand-ins -------------------------------------
+    # The Quadlet directory comes with Podman on nas (podman role).
+    - name: Create the generator and Quadlet directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop: [/etc/systemd/system-generators, /etc/containers/systemd]
+
+    - name: Install the Quadlet stand-in generator
+      ansible.builtin.copy:
+        src: ca/quadlet-standin-generator.py
+        dest: /etc/systemd/system-generators/molecule-quadlet-standin
+        owner: root
+        group: root
+        mode: "0755"
+      register: ca_generator
+
+    - name: Install the notify-failure stand-ins (log the failed unit)
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ item.unit }}"
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=molecule stand-in for {{ item.unit }}
+          [Service]
+          Type=oneshot
+          ExecStart=/bin/sh -c 'echo "{{ item.tag }} %i" >> /var/log/molecule-notify-failure.log'
+      loop:
+        - {unit: notify-failure@.service, tag: crash-threshold}
+        - {unit: notify-failure-immediate@.service, tag: immediate}
+      register: ca_notify_units
+
+    - name: Load the stand-ins into systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: ca_generator is changed or ca_notify_units is changed
+
+    # --- Key ceremony ----------------------------------------------------------------
+    - name: Install the key ceremony script
+      ansible.builtin.copy:
+        src: "{{ ca_scripts }}/ssh-ca-ceremony.py"
+        dest: /usr/local/libexec/ssh-ca-ceremony.py
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Run the key ceremony (throwaway keys, inside the container)
+      ansible.builtin.command:
+        argv: [python3, -I, /usr/local/libexec/ssh-ca-ceremony.py, "{{ ca_ceremony_dir }}"]
+        creates: "{{ ca_ceremony_dir }}/manifest.json"
+
+    - name: Read the ceremony output the CA takes
+      ansible.builtin.slurp:
+        src: "{{ ca_ceremony_dir }}/{{ item }}"
+      loop:
+        - public/root_ca.crt
+        - public/root_ca.fingerprint
+        - public/intermediate_ca.crt
+        - public/ssh_user_ca_active.pub
+        - public/ssh_host_ca_active.pub
+        - public/semaphore_provisioner.pub.json
+        - public/semaphore_provisioner.key.jwe
+        - public/host_bootstrap_provisioner.pub.json
+        - public/host_bootstrap_provisioner.key.jwe
+        - vault-nas/intermediate_ca.key
+        - vault-nas/intermediate_ca.password
+        - vault-nas/ssh_user_ca_active.key
+        - vault-nas/ssh_user_ca_active.password
+        - vault-nas/ssh_host_ca_active.key
+        - vault-nas/ssh_host_ca_active.password
+      register: ca_ceremony_files
+      no_log: true
+
+    - name: Keep the ceremony output for the CA play
+      ansible.builtin.set_fact:
+        ca_ceremony: >-
+          {{ dict(ca_ceremony_files.results | map(attribute='item')
+             | zip(ca_ceremony_files.results | map(attribute='content') | map('b64decode') | map('trim'))) }}
+      no_log: true
+
+    # --- Fake OIDC issuer (Pocket ID stand-in) ------------------------------------------
+    - name: Create the issuer directories
+      ansible.builtin.file:
+        path: "{{ ca_oidc_dir }}/www/.well-known"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Create the issuer's signing key
+      ansible.builtin.command:
+        argv: [step, crypto, jwk, create, "{{ ca_oidc_dir }}/sig.pub.json", "{{ ca_oidc_dir }}/sig.key.json",
+               --kty, EC, --crv, P-256, --use, sig, --no-password, --insecure]
+        creates: "{{ ca_oidc_dir }}/sig.key.json"
+
+    - name: Publish the issuer's JWKS
+      ansible.builtin.shell:
+        cmd: set -o pipefail; step crypto jwk keyset add {{ ca_oidc_dir }}/www/jwks.json < {{ ca_oidc_dir }}/sig.pub.json
+        executable: /bin/bash
+        creates: "{{ ca_oidc_dir }}/www/jwks.json"
+
+    - name: Publish the issuer's discovery document
+      ansible.builtin.copy:
+        dest: "{{ ca_oidc_dir }}/www/.well-known/openid-configuration"
+        owner: root
+        group: root
+        mode: "0644"
+        content: >-
+          {{ {'issuer': ca_oidc_issuer, 'authorization_endpoint': ca_oidc_issuer ~ '/authorize',
+              'token_endpoint': ca_oidc_issuer ~ '/token', 'userinfo_endpoint': ca_oidc_issuer ~ '/userinfo',
+              'jwks_uri': ca_oidc_issuer ~ '/jwks.json', 'response_types_supported': ['code'],
+              'subject_types_supported': ['public'], 'id_token_signing_alg_values_supported': ['ES256'],
+              'code_challenge_methods_supported': ['S256']} | to_json }}
+
+    - name: Write the issuer's settings for the token helper
+      ansible.builtin.copy:
+        dest: "{{ ca_oidc_dir }}/issuer.env"
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          ISSUER={{ ca_oidc_issuer }}
+          CLIENT_ID={{ ca_client_id }}
+          OWNER_SUB={{ ca_owner_sub }}
+          OWNER_EMAIL={{ ca_owner_email }}
+
+    - name: Install the token helper
+      ansible.builtin.copy:
+        src: ca/molecule-owner-token
+        dest: /usr/local/bin/molecule-owner-token
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the certificate inspector
+      ansible.builtin.copy:
+        src: ca/certinfo.py
+        dest: /usr/local/bin/molecule-certinfo
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Describe the issuer as a unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/molecule-oidc.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Fake OIDC issuer of the ssh-certs scenario (Pocket ID stand-in)
+          [Service]
+          ExecStart=/usr/bin/python3 -m http.server 8085 --bind 127.0.0.1 --directory {{ ca_oidc_dir }}/www
+          [Install]
+          WantedBy=multi-user.target
+
+    - name: Start the issuer
+      ansible.builtin.systemd:
+        name: molecule-oidc.service
+        daemon_reload: true
+        enabled: true
+        state: started
+
+    - name: Wait until the issuer answers
+      ansible.builtin.uri:
+        url: "{{ ca_oidc_issuer }}/.well-known/openid-configuration"
+      register: ca_oidc_up
+      retries: 20
+      delay: 1
+      until: ca_oidc_up.status | default(0) == 200
+
+    # Paths the T-02/T-07 playbooks read (certs/ssh_user_ca_key.pub, certs/root_ca.crt).
+    - name: Link the scenario's CA path to the role's data directory
+      ansible.builtin.file:
+        src: /mnt/containers/step-ca
+        dest: /var/lib/molecule-step-ca
+        state: link
+        force: true
+        follow: false
+
+- name: Converge the CA
+  hosts: all
+  become: true
+  gather_facts: false
+  tags: [step_ca]
+  roles:
+    - role: wahlberger.homelab.step_ca
+      vars:
+        step_ca_enabled: true
+        step_ca_root_certificate: "{{ ca_ceremony['public/root_ca.crt'] }}"
+        step_ca_root_fingerprint: "{{ ca_ceremony['public/root_ca.fingerprint'] }}"
+        step_ca_intermediate_certificate: "{{ ca_ceremony['public/intermediate_ca.crt'] }}"
+        step_ca_intermediate_key: "{{ ca_ceremony['vault-nas/intermediate_ca.key'] }}"
+        step_ca_intermediate_password: "{{ ca_ceremony['vault-nas/intermediate_ca.password'] }}"
+        step_ca_ssh_user_ca_key: "{{ ca_ceremony['vault-nas/ssh_user_ca_active.key'] }}"
+        step_ca_ssh_user_ca_password: "{{ ca_ceremony['vault-nas/ssh_user_ca_active.password'] }}"
+        step_ca_ssh_host_ca_key: "{{ ca_ceremony['vault-nas/ssh_host_ca_active.key'] }}"
+        step_ca_ssh_host_ca_password: "{{ ca_ceremony['vault-nas/ssh_host_ca_active.password'] }}"
+        step_ca_ssh_user_ca_public_key: "{{ ca_ceremony['public/ssh_user_ca_active.pub'] }}"
+        step_ca_ssh_host_ca_public_key: "{{ ca_ceremony['public/ssh_host_ca_active.pub'] }}"
+        step_ca_semaphore_provisioner_key: "{{ ca_ceremony['public/semaphore_provisioner.pub.json'] | from_json }}"
+        step_ca_semaphore_provisioner_encrypted_key: "{{ ca_ceremony['public/semaphore_provisioner.key.jwe'] }}"
+        step_ca_host_bootstrap_provisioner_key: "{{ ca_ceremony['public/host_bootstrap_provisioner.pub.json'] | from_json }}"
+        step_ca_host_bootstrap_provisioner_encrypted_key: "{{ ca_ceremony['public/host_bootstrap_provisioner.key.jwe'] }}"
+        step_ca_oidc_configuration_endpoint: http://127.0.0.1:8085/.well-known/openid-configuration
+        step_ca_oidc_client_id: molecule-step-ca
+        step_ca_oidc_client_secret: molecule-client-secret-not-a-secret
+        step_ca_owner_subject: molecule-owner-sub-0001
+        step_ca_owner_email: owner@molecule.test
+        # Same Mac address as converge_trust.yml.
+        step_ca_owner_mac_address: 10.243.99.9
+        # nas' firewall_rich_rules (checked by the role) reads the restic_server role
+        # default, which the nas play has and this scenario does not.
+        restic_server_port: 8000

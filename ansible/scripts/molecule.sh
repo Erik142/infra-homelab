@@ -21,6 +21,10 @@ fi
 repo=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo"
 
+# Converge reads the installed copy of the homelab collection, not the source tree:
+# refresh it so the scenario never runs stale roles (CI caches that directory).
+ansible-galaxy collection install collections/homelab -p collections --force --no-deps >/dev/null
+
 python3 scripts/molecule-inventory.py
 
 cd collections/homelab/extensions

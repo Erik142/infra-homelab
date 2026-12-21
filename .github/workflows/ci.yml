@@ -8,7 +8,7 @@
 #             └─> lint ──────────────────────────────────────┤
 #                 yamllint, ansible-lint, role coverage,     ├─> gate  (the required check)
 #                 --syntax-check per host playbook,          │
-#                 Ansible-Vault encryption check             │
+#                 script unit tests, vault encryption check  │
 #
 #   gate fails if change detection or lint failed, or if code changed and a molecule
 #   leg failed. It reports on every run, including docs-only changes.
@@ -68,14 +68,38 @@ jobs:
       - name: Install CI tooling
         run: pip install -r requirements-ci.txt
 
+      # The key deliberately ignores role changes: the cache is for third-party collections.
+      # lint.sh and molecule.sh reinstall the homelab collection over any restored copy.
       - id: galaxy-cache
         uses: actions/cache@v6
         with:
           path: ansible/collections/ansible_collections
           key: galaxy-${{ runner.os }}-${{ hashFiles('ansible/collections/homelab/galaxy.yml', 'ansible/requirements.yml') }}
 
+      # For the SSH certificate script tests. Same version as the openSUSE step-cli package
+      # the hosts install; bump the version and both checksums together (not on Renovate).
+      - name: Install step CLI
+        env:
+          STEP_VERSION: "0.31.1"
+          STEP_SHA256_AMD64: 8144fbbfb63ed28516ede7d13c09c6d3f108b78cf127f6c0394a4d72ae545cb0
+          STEP_SHA256_ARM64: 8472edb64146a65b1806efb30067e8cfc064c511e60d8c63a41d402f5d88caae # act on Apple Silicon
+        run: |
+          arch=$(dpkg --print-architecture)
+          case "$arch" in
+            amd64) sha=$STEP_SHA256_AMD64 ;;
+            arm64) sha=$STEP_SHA256_ARM64 ;;
+            *) echo "::error::no step CLI checksum for $arch"; exit 1 ;;
+          esac
+          tarball="step_linux_${STEP_VERSION}_${arch}.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/smallstep/cli/releases/download/v${STEP_VERSION}/${tarball}"
+          echo "$sha  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/step_${STEP_VERSION}/bin/step" version
+          echo "$RUNNER_TEMP/step_${STEP_VERSION}/bin" >> "$GITHUB_PATH"
+
       # Installs the collection (on cache miss), then yamllint, ansible-lint, the role
-      # coverage check and --syntax-check for each host playbook.
+      # coverage check, --syntax-check for each host playbook and the script unit tests.
       - name: Lint, coverage and syntax check
         run: scripts/lint.sh
 
@@ -100,7 +124,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [base, playbook-nas, playbook-ops, playbook-ci, playbook-edge]
+        scenario: [base, playbook-nas, playbook-ops, playbook-ci, playbook-edge, ssh-certs]
     steps:
       - uses: actions/checkout@v7
 
@@ -139,6 +163,17 @@ jobs:
           load: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # The ssh-certs image builds FROM the shared one. The buildx builder above runs in its
+      # own container and cannot see images loaded into Docker, so this build uses the
+      # daemon's builder, which can. No layer cache: it is one binary copy and one install.
+      - name: Build the ssh-certs test image
+        if: matrix.scenario == 'ssh-certs'
+        run: >-
+          docker buildx build --builder default --load
+          --build-arg BASE_IMAGE=homelab-molecule:tumbleweed
+          --tag homelab-molecule:ssh-certs
+          collections/homelab/extensions/molecule/ssh-certs/build
 
       # Renders the real non-secret group_vars, then runs the scenario. The same
       # script runs locally: scripts/molecule.sh <scenario>.

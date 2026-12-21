@@ -33,6 +33,11 @@ provisioner:
         ssh_authorized_keys_user: root
         ssh_authorized_keys_list:
           - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeMoleculeTestKeyNeverUsedXXXXXXXXXXXXXXX molecule-test"
+          # The Semaphore key pattern: options first, matched on type and body when revoked.
+          - 'from="10.0.0.0/8" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPJcobDj6u+trpOsTlJ03qiFMAT3NKhHxxzTXtSte9ha molecule-automation'
+        # Test-only break-glass key (private half discarded when generated). FR-31..34 tests in verify.yml.
+        ssh_authorized_keys_break_glass_key: >-
+          ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB284r8oS8RxZp9SPzrqlYGTKfaIoWa2+2VcObJiwIQK molecule-break-glass-base-bg-never-used
         cloudflare_dns_own_record_enabled: false
         cloudflare_dns_cnames_enabled: false
         cloudflare_dns_api_token: "molecule-fake-token-never-used"
@@ -46,6 +51,13 @@ provisioner:
         security_autoupdate_reboot: true
         restic_backup_repo_password: "molecule-fake-repo-password-never-used"
         restic_backup_rest_server_password: "molecule-fake-rest-password-never-used"
+        # Semaphore issuance (FR-17): only the role's own inputs, a stub CA (never reached)
+        # and TEST-NET source addresses. No CA role variable exists in this scenario.
+        semaphore_ssh_cert_enabled: true
+        semaphore_ssh_cert_ca_url: https://ca.molecule.invalid:9000
+        semaphore_ssh_cert_ca_fingerprint: abababababababababababababababababababababababababababababababab
+        semaphore_ssh_cert_provisioner_password: molecule-fake-provisioner-password-never-used
+        semaphore_ssh_cert_source_list: [192.0.2.0/24, 198.51.100.7]
   env:
     # Per-task timings in the job log (the repo's ansible.cfg enables the same callback).
     ANSIBLE_CALLBACKS_ENABLED: ansible.posix.profile_tasks

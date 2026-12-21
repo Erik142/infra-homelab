@@ -1,0 +1,89 @@
+---
+# sshd certificate trust and host certificates. Owned by T-07 (trust) and T-08 (host
+# certificates). The active user CA key comes from the CA of converge_ca.yml: the shared
+# contract's real keys are empty until the key ceremony.
+#
+# Test inputs (verify_trust.yml signs certificates with the throwaway keys below):
+#  - standby CA: a throwaway key trusted next to the active one (FR-20, FR-40),
+#  - retired CA: a throwaway key that is trusted AND in the revocation list, so the
+#    KRL, not a missing trust entry, is what refuses its certificates (FR-23, FR-41),
+#  - revocation list: a serial and a key ID (any CA) plus the retired CA key,
+#  - the Mac's ZeroTier address (empty in the contract until P0), so the effective owner
+#    list (owner_sources + <mac>/32) is under test,
+#  - host certificates: the scenario CA's root fingerprint and active host CA key (empty
+#    in the contract until P0), and the bootstrap provisioner password from the
+#    scenario's ceremony in place of the 1Password lookup. molecule.yml's tags include
+#    ssh_host_cert_bootstrap, so the bootstrap runs here.
+# verify_trust.yml and verify_hostcert.yml re-import this playbook at their end to
+# restore the converged state.
+- name: Converge sshd certificate trust
+  hosts: all
+  become: true
+  gather_facts: false
+  tags: [ssh_certificates]
+  vars:
+    ssh_certs_trust_dir: /root/ssh-certs-trust
+    ssh_ca_owner_mac_zerotier_address: 10.243.99.9
+  pre_tasks:
+    - name: Read the scenario CA's user CA key
+      ansible.builtin.slurp:
+        src: /var/lib/molecule-step-ca/certs/ssh_user_ca_key.pub
+      register: ssh_certs_user_ca_key
+
+    - name: Create the directory of the throwaway trust keys
+      ansible.builtin.file:
+        path: "{{ ssh_certs_trust_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Create the throwaway standby and retired user CA keys
+      ansible.builtin.command:
+        argv: [ssh-keygen, -q, -t, ed25519, -N, "", -C, "{{ item }}", -f, "{{ ssh_certs_trust_dir }}/{{ item }}"]
+        creates: "{{ ssh_certs_trust_dir }}/{{ item }}"
+      loop: [standby_ca, retired_ca]
+
+    - name: Read the throwaway CA public keys
+      ansible.builtin.slurp:
+        src: "{{ ssh_certs_trust_dir }}/{{ item }}.pub"
+      loop: [standby_ca, retired_ca]
+      register: ssh_certs_throwaway_ca_keys
+
+    - name: Trust the CA keys and set the revocation list
+      vars:
+        ssh_certs_standby: "{{ (ssh_certs_throwaway_ca_keys.results[0].content | b64decode).strip() }}"
+        ssh_certs_retired: "{{ (ssh_certs_throwaway_ca_keys.results[1].content | b64decode).strip() }}"
+      ansible.builtin.set_fact:
+        ssh_certificates_user_ca_keys:
+          - "{{ (ssh_certs_user_ca_key.content | b64decode).strip() }}"
+          - "{{ ssh_certs_standby }}"
+          - "{{ ssh_certs_retired }}"
+        ssh_certificates_revoked:
+          - "serial: 4242"
+          - "id: revoked-id"
+          - "{{ ssh_certs_retired }}"
+
+    - name: Read the scenario CA's root fingerprint and active host CA key
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          step certificate fingerprint /var/lib/molecule-step-ca/certs/root_ca.crt
+          cat /var/lib/molecule-step-ca/certs/ssh_host_ca_key.pub
+      register: ssh_certs_host_ca
+      changed_when: false
+
+    - name: Read the bootstrap provisioner password (throwaway, from the scenario's ceremony)
+      ansible.builtin.slurp:
+        src: /root/ssh-certs-ceremony/onepassword-only/host_bootstrap_provisioner.password
+      register: ssh_certs_bootstrap_password
+      no_log: true
+
+    - name: Set the host certificate inputs
+      ansible.builtin.set_fact:
+        ssh_certificates_ca_root_fingerprint: "{{ ssh_certs_host_ca.stdout_lines[0] }}"
+        ssh_certificates_host_ca_key: "{{ ssh_certs_host_ca.stdout_lines[1] }}"
+        ssh_certificates_bootstrap_password: "{{ ssh_certs_bootstrap_password.content | b64decode | trim }}"
+      no_log: true
+  roles:
+    - role: wahlberger.homelab.ssh_certificates

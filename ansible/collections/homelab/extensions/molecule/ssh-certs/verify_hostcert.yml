@@ -1,0 +1,690 @@
+---
+# Verify host certificates (T-08; reqs/ssh-certificates-step-ca.md FR-26..30, FR-35,
+# FR-57, FR-62, NFR-01, NFR-02, NFR-05, BR-12). Starts from the converged state:
+# converge_trust.yml ran the ssh_certificates role with the bootstrap tag (molecule.yml
+# tags), so a host certificate from the scenario CA is installed and the renewal timer
+# is enabled.
+#
+# Bootstrap runs: a separate ansible-playbook on the controller with
+# --tags ssh_host_cert_bootstrap and the converged bootstrap inputs in an extra-vars file
+# (like verify_trust.yml), so each run fails or succeeds like a workstation run.
+# Fixtures: certificates with a chosen validity come from the CA's host bootstrap
+# provisioner (step ssh certificate --not-after); the expired one is signed directly with
+# the active host CA key, as the CA refuses a validity in the past.
+# Reloads: a test hook in sshd's unit (ExecReload) counts them, and ssh-keyscan -c shows
+# the certificate sshd presents to new connections.
+#
+# The last play re-imports converge_trust.yml, so the later verify playbooks start from
+# the converged state.
+- name: Verify host certificates
+  hosts: all
+  become: true
+  gather_facts: false
+  tags: [always]
+  vars:
+    h_dir: /root/ssh-certs-hostcert
+    h_cert: /etc/ssh/ssh_host_ed25519_key-cert.pub
+    h_key: /etc/ssh/ssh_host_ed25519_key
+    h_root_file: /etc/ssh/ssh_ca_root.crt
+    h_ca: https://127.0.0.1:9000
+    h_root: /var/lib/molecule-step-ca/certs/root_ca.crt
+    h_cas: "--ca-url={{ h_ca }} --root={{ h_root }}"
+    h_ceremony: /root/ssh-certs-ceremony
+    h_bs_password_file: "{{ h_ceremony }}/onepassword-only/host_bootstrap_provisioner.password"
+    h_bs: "--provisioner=host-bootstrap --provisioner-password-file={{ h_bs_password_file }}"
+    h_nas_names: [nas.de.int.wahlberger.dev]
+    h_edge_names: [edge.de.wahlberger.dev, edge.de.int.wahlberger.dev, edge.de.int.wahlberger.dev., 10.243.203.116]
+    h_unit: ssh-host-cert-renew
+    h_unit_files:
+      - /etc/systemd/system/ssh-host-cert-renew.service
+      - /etc/systemd/system/ssh-host-cert-renew.timer
+      - /usr/local/libexec/ssh-host-cert-renew
+    h_reloads: /run/ssh-certs-hostcert-reloads
+    h_notify_log: /var/log/molecule-notify-failure.log
+    h_ca_says: /usr/local/sbin/ssh-certs-hostcert-ca-says
+    h_state: /usr/local/sbin/ssh-certs-hostcert-state
+    h_issue: /usr/local/sbin/ssh-certs-hostcert-issue
+    h_eph: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}"
+    h_vars_file: "{{ h_eph }}/ssh-certs-hostcert-vars.json"
+    h_vars_nopw_file: "{{ h_eph }}/ssh-certs-hostcert-vars-nopw.json"
+    h_run: [ansible-playbook, -i, "{{ h_eph }}/inventory", "{{ h_eph }}/ssh-certs-hostcert-run.yml"]
+    h_bootstrap: "{{ h_run + ['--tags', 'ssh_host_cert_bootstrap', '-e', '@' ~ h_vars_file] }}"
+    # Lines: file <sha256|absent>, the certificate as JSON (molecule-certinfo), presented
+    # <serial sshd shows a new connection|none>, reloads <n>, pubkey <fingerprint|none>.
+    h_state_script: |
+      #!/bin/sh
+      # Host certificate state for verify_hostcert.yml (test hook, removed at the end).
+      set -eu
+      cert={{ h_cert }}
+      if [ -f "$cert" ]; then
+        echo "file $(sha256sum < "$cert" | cut -d' ' -f1)"
+        molecule-certinfo "$cert"
+      else
+        echo "file absent"
+        echo "{}"
+      fi
+      # With -c, OpenSSH 10 prints "<type> <key>" without the host name in front.
+      shown=$(ssh-keyscan -c -t ed25519 127.0.0.1 2>/dev/null | grep -oE '[^ ]+-cert-v01@openssh\.com [A-Za-z0-9+/=]+' || true)
+      if [ -n "$shown" ]; then
+        printf '%s\n' "$shown" > /run/ssh-certs-hostcert-presented.pub
+        echo "presented $(ssh-keygen -L -f /run/ssh-certs-hostcert-presented.pub | sed -n 's/^ *Serial: //p')"
+      else
+        echo "presented none"
+      fi
+      if [ -e {{ h_reloads }} ]; then echo "reloads $(wc -l < {{ h_reloads }})"; else echo "reloads 0"; fi
+      if [ -f "$cert" ]; then
+        echo "pubkey $(ssh-keygen -L -f "$cert" | sed -n 's/^ *Public key: [^ ]* //p')"
+      else
+        echo "pubkey none"
+      fi
+    # Issues NAME-cert.pub for this host's Ed25519 key through the host bootstrap
+    # provisioner: NAME HOURS PRINCIPAL...; prints its serial.
+    h_issue_script: |
+      #!/bin/sh
+      # Test host certificates for verify_hostcert.yml (test hook, removed at the end).
+      set -eu
+      name=$1 hours=$2
+      shift 2
+      cd {{ h_dir }}
+      cp {{ h_key }}.pub "$name.pub"
+      first=$1
+      for p in "$@"; do set -- "$@" "--principal=$p"; shift; done
+      step ssh certificate "$first" "$name.pub" --host --sign "$@" --not-after="${hours}h" \
+        {{ h_bs }} {{ h_cas }} --force >/dev/null
+      ssh-keygen -L -f "$name-cert.pub" | sed -n 's/^ *Serial: //p'
+    # Runs the renewal service and prints "rc <exit status>" and "ca <CA log lines since
+    # the start that match PATTERN>" (journald may lag a moment behind the CA).
+    h_ca_says_script: |
+      #!/bin/sh
+      # CA refusal reasons for verify_hostcert.yml (test hook, removed at the end).
+      # Usage: PATTERN COMMAND [ARGS...]
+      set -u
+      pattern=$1
+      shift
+      cursor=$(journalctl -u step-ca.service -n 0 --show-cursor -q | sed -n 's/^-- cursor: //p')
+      rc=0
+      "$@" >/dev/null 2>&1 || rc=$?
+      i=0
+      n=0
+      while [ "$i" -lt 25 ]; do
+        n=$(journalctl -u step-ca.service --after-cursor="$cursor" -o cat -q | grep -c -- "$pattern" || true)
+        [ "$n" -gt 0 ] && break
+        i=$((i + 1))
+        sleep 0.2
+      done
+      echo "rc $rc"
+      echo "ca $n"
+  tasks:
+    # ---------------------------------------------------------------- setup
+    - name: Check molecule's paths are known
+      ansible.builtin.assert:
+        that: h_eph | length > 0
+        quiet: true
+
+    - name: Create the verify directory
+      ansible.builtin.file:
+        path: "{{ h_dir }}"
+        state: directory
+        mode: "0700"
+
+    - name: Install the test hooks (state, issue, reload probe)
+      ansible.builtin.copy:
+        dest: "{{ item.dest }}"
+        content: "{{ item.content }}"
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - {dest: "{{ h_state }}", content: "{{ h_state_script }}"}
+        - {dest: "{{ h_issue }}", content: "{{ h_issue_script }}"}
+        - {dest: "{{ h_ca_says }}", content: "{{ h_ca_says_script }}"}
+        - dest: /usr/local/sbin/ssh-certs-hostcert-reload-probe
+          content: "#!/bin/sh\necho reload >> {{ h_reloads }}\n"
+      loop_control:
+        label: "{{ item.dest }}"
+
+    - name: Create sshd's unit drop-in directory
+      ansible.builtin.file:
+        path: /etc/systemd/system/sshd.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Run the probe on every sshd reload, after the HUP
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/sshd.service.d/t08-reload-probe.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Service]
+          ExecReload=/usr/local/sbin/ssh-certs-hostcert-reload-probe
+
+    - name: Load the probe into systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: Read the fingerprints of the active host CA key and the host key, and the root's
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          ssh-keygen -l -f /var/lib/molecule-step-ca/certs/ssh_host_ca_key.pub | cut -d' ' -f2
+          ssh-keygen -l -f {{ h_key }}.pub | cut -d' ' -f2
+          step certificate fingerprint {{ h_root }}
+          cat /var/lib/molecule-step-ca/certs/ssh_host_ca_key.pub
+        executable: /bin/bash
+      register: h_inputs
+      changed_when: false
+
+    - name: Read the bootstrap provisioner password (throwaway, from the scenario's ceremony)
+      ansible.builtin.slurp:
+        src: "{{ h_bs_password_file }}"
+      register: h_bs_password
+      no_log: true
+
+    - name: Keep the converged inputs
+      ansible.builtin.set_fact:
+        h_host_ca_fp: "{{ h_inputs.stdout_lines[0] }}"
+        h_host_key_fp: "{{ h_inputs.stdout_lines[1] }}"
+        h_base_vars:
+          ssh_certificates_ca_root_fingerprint: "{{ h_inputs.stdout_lines[2] }}"
+          ssh_certificates_host_ca_key: "{{ h_inputs.stdout_lines[3] }}"
+
+    - name: Keep the bootstrap password
+      ansible.builtin.set_fact:
+        h_bootstrap_password: "{{ h_bs_password.content | b64decode | trim }}"
+      no_log: true
+
+    - name: Write the extra-vars files of the role runs (with and without the password)
+      ansible.builtin.copy:
+        dest: "{{ item.dest }}"
+        content: "{{ item.vars | to_json }}"
+        mode: "0600"
+      loop:
+        - {dest: "{{ h_vars_file }}", vars: "{{ h_base_vars | combine({'ssh_certificates_bootstrap_password': h_bootstrap_password}) }}"}
+        - {dest: "{{ h_vars_nopw_file }}", vars: "{{ h_base_vars }}"}
+      delegate_to: localhost
+      become: false
+      no_log: true
+
+    - name: Write the playbook the role runs use
+      ansible.builtin.copy:
+        dest: "{{ h_eph }}/ssh-certs-hostcert-run.yml"
+        mode: "0644"
+        content: |
+          ---
+          - name: Run the ssh_certificates role (verify_hostcert.yml)
+            hosts: all
+            become: true
+            gather_facts: false
+            roles:
+              - role: wahlberger.homelab.ssh_certificates
+      delegate_to: localhost
+      become: false
+
+    # ---------------------------------------------------- converged state
+    - name: Record the converged state
+      ansible.builtin.command: "{{ h_state }}"
+      register: h_converged
+      changed_when: false
+
+    - name: Read the drop-in
+      ansible.builtin.slurp:
+        src: /etc/ssh/sshd_config.d/10-ssh-certificates.conf
+      register: h_dropin
+
+    - name: Test_host_cert_bootstrap_and_reissue - the converge issued this host's 30 d certificate (FR-26, BR-12)
+      vars:
+        h_info: "{{ h_converged.stdout_lines[1] | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - h_info.type == 'host'
+          - h_info.key_type == 'ssh-ed25519-cert-v01@openssh.com'
+          - h_info.principals == h_nas_names
+          - h_info.key_id == h_nas_names[0]
+          - h_info.ca_fingerprint == h_host_ca_fp
+          - h_converged.stdout_lines[4] == 'pubkey ' ~ h_host_key_fp
+          - h_info.valid_seconds >= 720 * 3600 - 60
+          - h_info.valid_seconds <= 720 * 3600 + 120
+          - (h_dropin.content | b64decode) is search('(?m)^HostCertificate ' ~ h_cert ~ '$')
+          - h_converged.stdout_lines[2] == 'presented ' ~ h_info.serial
+        fail_msg: "{{ h_converged.stdout_lines }} {{ h_dropin.content | b64decode }}"
+
+    - name: Read the renewal units, the script and the package
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          systemctl is-enabled {{ h_unit }}.timer
+          systemctl is-active {{ h_unit }}.timer
+          systemctl show -p TimersCalendar --value {{ h_unit }}.timer
+          systemctl show -p Type --value {{ h_unit }}.service
+          systemctl show -p OnFailure --value {{ h_unit }}.service
+          rpm -q --qf '%{NAME}\n' step-cli
+          grep -c -- '--expires-in 240h' /usr/local/libexec/{{ h_unit }}
+      register: h_units
+      changed_when: false
+      failed_when: false
+
+    - name: Renewal is a daily oneshot with the failure hook, not in nas' recovery list (FR-28, FR-29, NFR-01, NFR-02)
+      ansible.builtin.assert:
+        that:
+          - h_units.rc == 0
+          - h_units.stdout_lines[0] == 'enabled'
+          - h_units.stdout_lines[1] == 'active'
+          - h_units.stdout_lines[2] is search('OnCalendar=\*-\*-\* 00:00:00')
+          - h_units.stdout_lines[3] == 'oneshot'
+          - h_units.stdout_lines[4] is search('^notify-failure-immediate@ssh-host-cert-renew\.service')
+          - h_units.stdout_lines[5] == 'step-cli'
+          - h_units.stdout_lines[6] == '1'
+          - (h_unit ~ '.service') not in hush_recovery_units
+        fail_msg: "rc={{ h_units.rc }} {{ h_units.stdout_lines }} {{ h_units.stderr }}"
+
+    - name: Re-run the bootstrap with the converged certificate
+      ansible.builtin.command:
+        argv: "{{ h_bootstrap }}"
+      register: h_run_valid
+      changed_when: false
+      failed_when: false
+      delegate_to: localhost
+      become: false
+
+    - name: Record the state after the re-run
+      ansible.builtin.command: "{{ h_state }}"
+      register: h_after_valid
+      changed_when: false
+
+    - name: Test_host_cert_bootstrap_and_reissue - a valid matching certificate is kept, sshd not reloaded (NFR-05)
+      ansible.builtin.assert:
+        that:
+          - h_run_valid.rc == 0
+          - h_run_valid.stdout is search('changed=0\s')
+          - h_run_valid.stdout is not search('The host needs a new certificate')
+          - h_after_valid.stdout == h_converged.stdout
+        fail_msg: "rc={{ h_run_valid.rc }} {{ h_run_valid.stdout_lines[-20:] }} {{ h_after_valid.stdout_lines }}"
+
+    # ------------------------------------------------------ bootstrap cases
+    - name: Remove the host certificate
+      ansible.builtin.file:
+        path: "{{ h_cert }}"
+        state: absent
+
+    - name: Record the state without a certificate
+      ansible.builtin.command: "{{ h_state }}"
+      register: h_before_check
+      changed_when: false
+
+    # Without the password: a --check run must not need 1Password.
+    - name: Run the bootstrap with --check --diff and no password
+      ansible.builtin.command:
+        argv: "{{ h_run + ['--check', '--diff', '--tags', 'ssh_host_cert_bootstrap', '-e', '@' ~ h_vars_nopw_file] }}"
+      register: h_run_check
+      changed_when: false
+      failed_when: false
+      delegate_to: localhost
+      become: false
+
+    - name: Record the state after the check run
+      ansible.builtin.command: "{{ h_state }}"
+      register: h_after_check
+      changed_when: false
+
+    - name: Check mode reports the new certificate and changes nothing
+      ansible.builtin.assert:
+        that:
+          - h_run_check.rc == 0
+          - h_run_check.stdout is search('The host needs a new certificate:\s+missing')
+          - h_run_check.stdout is search('changed=1\s')
+          - h_after_check.stdout == h_before_check.stdout
+        fail_msg: "rc={{ h_run_check.rc }} {{ h_run_check.stdout_lines[-30:] }} {{ h_after_check.stdout_lines }}"
+
+    - name: Issue the fixtures (9 d left, all but one of edge's names, all of edge's names, another key)
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          {{ h_issue }} f9d 216 {{ h_nas_names | join(' ') }}
+          {{ h_issue }} fedge3 720 {{ h_edge_names[:3] | join(' ') }}
+          {{ h_issue }} fedge 720 {{ h_edge_names | join(' ') }}
+          [ -f otherkey ] || ssh-keygen -q -t ed25519 -N '' -C otherkey -f otherkey
+          step ssh certificate {{ h_nas_names[0] }} otherkey.pub --host --sign --principal={{ h_nas_names[0] }} \
+            {{ h_bs }} {{ h_cas }} --force >/dev/null
+        chdir: "{{ h_dir }}"
+        executable: /bin/sh
+      changed_when: false
+
+    # The CA refuses a validity in the past and user certificates here, so these are
+    # signed with the active host CA key itself (as in a restore drill); another CA's
+    # with a throwaway key.
+    - name: Sign the expired, other-CA and user certificate fixtures directly
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          printf '#!/bin/sh\ncat %s\n' {{ h_ceremony }}/vault-nas/ssh_host_ca_active.password > askpass
+          chmod 0700 askpass
+          cp {{ h_key }}.pub fexpired.pub
+          SSH_ASKPASS=$PWD/askpass SSH_ASKPASS_REQUIRE=force \
+            ssh-keygen -q -s {{ h_ceremony }}/vault-nas/ssh_host_ca_active.key -h -I expired \
+            -n {{ h_nas_names[0] }} -V -31d:-1d fexpired.pub
+          [ -f otherca ] || ssh-keygen -q -t ed25519 -N '' -C otherca -f otherca
+          cp {{ h_key }}.pub fotherca.pub
+          ssh-keygen -q -s otherca -h -I otherca -n {{ h_nas_names[0] }} -V -5m:+30d fotherca.pub
+          cp {{ h_key }}.pub fuser.pub
+          SSH_ASKPASS=$PWD/askpass SSH_ASKPASS_REQUIRE=force \
+            ssh-keygen -q -s {{ h_ceremony }}/vault-nas/ssh_host_ca_active.key -I user \
+            -n {{ h_nas_names[0] }} -V -5m:+30d fuser.pub
+          rm -f askpass
+        chdir: "{{ h_dir }}"
+        executable: /bin/sh
+      changed_when: false
+
+    - name: Run one bootstrap case per state that needs a new certificate
+      ansible.builtin.include_tasks: files/hostcert/reissue-case.yml
+      loop:
+        - {name: no certificate, fixture: absent, reason: missing, principals: "{{ h_nas_names }}"}
+        - {name: expired, fixture: fexpired-cert.pub, reason: expired or expires within 240 h, principals: "{{ h_nas_names }}"}
+        - {name: 9 d left, fixture: f9d-cert.pub, reason: expired or expires within 240 h, principals: "{{ h_nas_names }}"}
+        - name: missing a principal
+          fixture: fedge3-cert.pub
+          reason: principals differ
+          principals: "{{ h_edge_names }}"
+          host_id: edge
+        - {name: another host's names, fixture: fedge-cert.pub, reason: principals differ, principals: "{{ h_nas_names }}"}
+        - {name: signed by another CA, fixture: fotherca-cert.pub, reason: signed by another CA, principals: "{{ h_nas_names }}"}
+        - {name: another host key, fixture: otherkey-cert.pub, reason: not for this host key, principals: "{{ h_nas_names }}"}
+        - {name: a user certificate, fixture: fuser-cert.pub, reason: not an Ed25519 host certificate, principals: "{{ h_nas_names }}"}
+      loop_control:
+        loop_var: h_case
+        label: "{{ h_case.name }}"
+
+    # -------------------------------------------------------------- renewal
+    - name: Install a certificate with 9 d left
+      ansible.builtin.shell:
+        cmd: "{{ h_issue }} renew9d 216 {{ h_nas_names | join(' ') }} && install -m 0644 {{ h_dir }}/renew9d-cert.pub {{ h_cert }}"
+      changed_when: false
+
+    - name: Record the state before the renewal
+      ansible.builtin.command: "{{ h_state }}"
+      register: h_before_renew
+      changed_when: false
+
+    - name: Run the renewal timer's service
+      ansible.builtin.command: systemctl start {{ h_unit }}.service  # noqa: command-instead-of-module (the oneshot's exit status is under test)
+      register: h_renew
+      changed_when: false
+      failed_when: false
+
+    - name: Record the state after the renewal
+      ansible.builtin.command: "{{ h_state }}"
+      register: h_after_renew
+      changed_when: false
+
+    - name: Test_renewal_timer_renews_under_10d and test_host_cert_change_reloads_sshd - renewed via SSHPOP, presented (FR-28, FR-30)
+      vars:
+        h_old: "{{ h_before_renew.stdout_lines[1] | from_json }}"
+        h_new: "{{ h_after_renew.stdout_lines[1] | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - h_renew.rc == 0
+          - h_new.type == 'host'
+          - h_new.serial != h_old.serial
+          - h_new.principals == h_old.principals
+          - h_new.ca_fingerprint == h_host_ca_fp
+          - h_after_renew.stdout_lines[4] == 'pubkey ' ~ h_host_key_fp
+          # SSHPOP keeps the window length (BR-12).
+          - (h_new.valid_seconds - h_old.valid_seconds) | abs <= 120
+          - h_after_renew.stdout_lines[3].split()[1] | int == h_before_renew.stdout_lines[3].split()[1] | int + 1
+          - h_after_renew.stdout_lines[2] == 'presented ' ~ h_new.serial
+        fail_msg: "rc={{ h_renew.rc }} {{ h_renew.stderr }} {{ h_before_renew.stdout_lines }} {{ h_after_renew.stdout_lines }}"
+
+    - name: Install a certificate with 11 d left
+      ansible.builtin.shell:
+        cmd: "{{ h_issue }} renew11d 264 {{ h_nas_names | join(' ') }} && install -m 0644 {{ h_dir }}/renew11d-cert.pub {{ h_cert }}"
+      changed_when: false
+
+    - name: Record the state before the renewal with 11 d left
+      ansible.builtin.command: "{{ h_state }}"
+      register: h_before_11d
+      changed_when: false
+
+    - name: Run the renewal timer's service with 11 d left
+      ansible.builtin.command: systemctl start {{ h_unit }}.service  # noqa: command-instead-of-module (the oneshot's exit status is under test)
+      register: h_renew_11d
+      changed_when: false
+      failed_when: false
+
+    - name: Record the state after the renewal with 11 d left
+      ansible.builtin.command: "{{ h_state }}"
+      register: h_after_11d
+      changed_when: false
+
+    - name: Test_renewal_timer_renews_under_10d - with 11 d left nothing changes (FR-28)
+      ansible.builtin.assert:
+        that:
+          - h_renew_11d.rc == 0
+          - h_after_11d.stdout == h_before_11d.stdout
+        fail_msg: "rc={{ h_renew_11d.rc }} {{ h_before_11d.stdout_lines }} {{ h_after_11d.stdout_lines }}"
+
+    # ---------------------------------------------------- renewal failure
+    - name: Install a certificate with 9 d left, then stop the CA
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          {{ h_issue }} fail9d 216 {{ h_nas_names | join(' ') }}
+          install -m 0644 {{ h_dir }}/fail9d-cert.pub {{ h_cert }}
+          systemctl stop step-ca.service
+      changed_when: false
+
+    - name: Count the failure notifications for the renewal
+      ansible.builtin.shell:
+        cmd: "grep -c '^immediate {{ h_unit }}.service$' {{ h_notify_log }} || true"
+      register: h_notified_before
+      changed_when: false
+
+    - name: Record the state before the failing renewal
+      ansible.builtin.command: "{{ h_state }}"
+      register: h_before_fail
+      changed_when: false
+
+    - name: Run the renewal timer's service with the CA down
+      ansible.builtin.command: systemctl start {{ h_unit }}.service  # noqa: command-instead-of-module (the oneshot's exit status is under test)
+      register: h_renew_fail
+      changed_when: false
+      failed_when: false
+
+    - name: Wait for the failure notification
+      ansible.builtin.shell:
+        cmd: "grep -c '^immediate {{ h_unit }}.service$' {{ h_notify_log }} || true"
+      register: h_notified_after
+      changed_when: false
+      retries: 20
+      delay: 1
+      until: h_notified_after.stdout | int > h_notified_before.stdout | int
+
+    - name: Record the state after the failing renewal
+      ansible.builtin.command: "{{ h_state }}"
+      register: h_after_fail
+      changed_when: false
+
+    - name: Start the CA again
+      ansible.builtin.systemd:
+        name: step-ca.service
+        state: started
+
+    - name: Wait until the CA answers
+      ansible.builtin.uri:
+        url: "{{ h_ca }}/health"
+        ca_path: "{{ h_root }}"
+      register: h_health
+      retries: 30
+      delay: 1
+      until: h_health.status | default(0) == 200
+
+    - name: Test_renewal_failure_notifies - the unit fails, notify-failure runs, certificate kept (FR-29)
+      ansible.builtin.assert:
+        that:
+          - h_renew_fail.rc != 0
+          - h_notified_after.stdout | int == h_notified_before.stdout | int + 1
+          - h_after_fail.stdout_lines[0] == h_before_fail.stdout_lines[0]
+          - h_after_fail.stdout_lines[3] == h_before_fail.stdout_lines[3]
+        fail_msg: "rc={{ h_renew_fail.rc }} {{ h_notified_before.stdout }} -> {{ h_notified_after.stdout }} {{ h_after_fail.stdout_lines }}"
+
+    # ------------------------------------------------------------ revocation
+    - name: Install a 9 d certificate and revoke it with its own SSHPOP certificate
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          serial=$({{ h_issue }} revsshpop 216 {{ h_nas_names | join(' ') }})
+          install -m 0644 {{ h_dir }}/revsshpop-cert.pub {{ h_cert }}
+          step ssh revoke "$serial" --sshpop-cert={{ h_cert }} --sshpop-key={{ h_key }} {{ h_cas }} 2>&1
+      register: h_revoke_sshpop
+      changed_when: false
+      failed_when: false
+
+    - name: Run the renewal with the certificate revoked through SSHPOP
+      ansible.builtin.command: "{{ h_ca_says }} 'certificate has been revoked' systemctl start {{ h_unit }}.service"
+      register: h_renew_revoked_sshpop
+      changed_when: false
+
+    - name: Install a 9 d certificate and revoke it with a host bootstrap provisioner token
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          serial=$({{ h_issue }} revtoken 216 {{ h_nas_names | join(' ') }})
+          install -m 0644 {{ h_dir }}/revtoken-cert.pub {{ h_cert }}
+          step ssh revoke "$serial" {{ h_bs }} {{ h_cas }} 2>&1
+      register: h_revoke_token
+      changed_when: false
+      failed_when: false
+
+    - name: Run the renewal with the certificate revoked through a bootstrap token
+      ansible.builtin.command: "{{ h_ca_says }} 'certificate has been revoked' systemctl start {{ h_unit }}.service"
+      register: h_renew_revoked_token
+      changed_when: false
+
+    - name: Install a 9 d certificate and try to revoke it with an owner OIDC token
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          serial=$({{ h_issue }} revoidc 216 {{ h_nas_names | join(' ') }})
+          install -m 0644 {{ h_dir }}/revoidc-cert.pub {{ h_cert }}
+          {{ h_ca_says }} 'cannot revoke with non-admin oidc token' \
+            step ssh revoke "$serial" --token="$(molecule-owner-token)" {{ h_cas }}
+      register: h_revoke_oidc
+      changed_when: false
+
+    - name: Run the renewal after the refused OIDC revocation
+      ansible.builtin.command: systemctl start {{ h_unit }}.service  # noqa: command-instead-of-module (the oneshot's exit status is under test)
+      register: h_renew_oidc
+      changed_when: false
+      failed_when: false
+
+    - name: Test_host_revoke_stops_renewal - SSHPOP and bootstrap tokens revoke, renewal refused; OIDC cannot revoke (FR-62)
+      ansible.builtin.assert:
+        that:
+          - h_revoke_sshpop.rc == 0
+          - h_revoke_sshpop.stdout is search('has been revoked')
+          - h_renew_revoked_sshpop.stdout_lines[0] != 'rc 0'
+          - h_renew_revoked_sshpop.stdout_lines[1] != 'ca 0'
+          - h_revoke_token.rc == 0
+          - h_revoke_token.stdout is search('has been revoked')
+          - h_renew_revoked_token.stdout_lines[0] != 'rc 0'
+          - h_renew_revoked_token.stdout_lines[1] != 'ca 0'
+          # The OIDC revoke request fails, for the provisioner's reason, and the
+          # certificate still renews.
+          - h_revoke_oidc.stdout_lines[0] != 'rc 0'
+          - h_revoke_oidc.stdout_lines[1] != 'ca 0'
+          - h_renew_oidc.rc == 0
+        fail_msg: >-
+          sshpop: {{ h_revoke_sshpop.stdout }} / {{ h_renew_revoked_sshpop.stdout_lines }};
+          token: {{ h_revoke_token.stdout }} / {{ h_renew_revoked_token.stdout_lines }};
+          oidc: {{ h_revoke_oidc.stdout_lines }} / renew rc={{ h_renew_oidc.rc }}
+
+    # --------------------------------------------------------------- rollback
+    - name: Run the role with certificate trust disabled
+      ansible.builtin.command:
+        argv: "{{ h_run + ['-e', '@' ~ h_vars_file, '-e', {'ssh_certificates_enabled': false} | to_json] }}"
+      register: h_run_disable
+      changed_when: false
+      failed_when: false
+      delegate_to: localhost
+      become: false
+
+    - name: Look for the renewal files, the certificate and the CA root
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: "{{ h_unit_files + [h_cert, h_root_file] }}"
+      register: h_left
+
+    - name: Read the renewal timer's state
+      ansible.builtin.command: systemctl show -p LoadState -p ActiveState --value {{ h_unit }}.timer  # noqa: command-instead-of-module (read-only)
+      register: h_timer_off
+      changed_when: false
+
+    - name: Test_trust_disable_rolls_back - timer stopped first, then units, certificate and CA root removed (FR-35)
+      vars:
+        # Task header lines, in the order the run executed them.
+        h_tasks: "{{ h_run_disable.stdout_lines | select('match', 'TASK \\[') | list }}"
+        h_steps: >-
+          Stop the host certificate renewal timer|Remove the certificate drop-in|Reload sshd before removing|Remove the
+          CA keys, principals, KRL, host certificate
+      ansible.builtin.assert:
+        that:
+          - h_run_disable.rc == 0
+          - h_left.results | selectattr('stat.exists') | list | length == 0
+          - h_timer_off.stdout_lines == ['not-found', 'inactive']
+          - h_tasks | select('search', 'Stop the host certificate renewal timer') | list | length == 1
+          - (h_tasks | map('regex_search', h_steps) | select | list) == h_steps.split('|')
+        fail_msg: >-
+          rc={{ h_run_disable.rc }} {{ h_run_disable.stdout_lines[-40:] }}
+          left={{ h_left.results | selectattr('stat.exists') | map(attribute='item') | list }} timer={{ h_timer_off.stdout_lines }}
+
+    - name: Run the bootstrap with certificate trust disabled
+      ansible.builtin.command:
+        argv: "{{ h_bootstrap + ['-e', {'ssh_certificates_enabled': false} | to_json] }}"
+      register: h_run_bootstrap_off
+      changed_when: false
+      failed_when: false
+      delegate_to: localhost
+      become: false
+
+    - name: Look for a certificate after the refused bootstrap
+      ansible.builtin.stat:
+        path: "{{ h_cert }}"
+      register: h_cert_off
+
+    - name: The bootstrap refuses a host whose trust is disabled, and writes nothing
+      ansible.builtin.assert:
+        that:
+          - h_run_bootstrap_off.rc != 0
+          - (h_run_bootstrap_off.stdout ~ h_run_bootstrap_off.stderr) is search('ssh_certificates_enabled is false')
+          - not h_cert_off.stat.exists
+        fail_msg: "rc={{ h_run_bootstrap_off.rc }} {{ h_run_bootstrap_off.stdout_lines[-20:] }}"
+
+    # ----------------------------------------------------------------- cleanup
+    - name: Remove the test hooks
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/systemd/system/sshd.service.d/t08-reload-probe.conf
+        - /usr/local/sbin/ssh-certs-hostcert-reload-probe
+        - "{{ h_state }}"
+        - "{{ h_issue }}"
+        - "{{ h_ca_says }}"
+        - "{{ h_reloads }}"
+        - /run/ssh-certs-hostcert-presented.pub
+
+    - name: Remove the extra-vars files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: ["{{ h_vars_file }}", "{{ h_vars_nopw_file }}"]
+      delegate_to: localhost
+      become: false
+
+    - name: Unload the reload probe
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+- name: Restore the converged trust state and host certificate for the later verify playbooks
+  ansible.builtin.import_playbook: converge_trust.yml

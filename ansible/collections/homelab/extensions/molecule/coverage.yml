@@ -30,6 +30,15 @@ roles:
   forgejo_runner:
     scenario: playbook-ci
 
+  # Covered: ssh-certs scenario (tags). A real step-ca binary and sshd in one
+  # container; image ssh-certs/build/Dockerfile.
+  step_ca:
+    scenario: ssh-certs
+  ssh_certificates:
+    scenario: ssh-certs
+  semaphore_ssh_cert:
+    scenario: ssh-certs
+
   # Excluded: need block devices, btrfs subvolumes or a real disk.
   backup_disk:
     exclude: by-id block device, LUKS holder checks, btrfs and hdparm
@@ -83,6 +92,7 @@ roles:
     exclude: Podman container; public OIDC URL
   restic_server:
     exclude: Podman Quadlet; firewalld rich rules; /mnt/data check
+  # Its certificate tasks (tasks_from: ssh_ca) run in ssh-certs (converge_semaphore.yml).
   semaphore:
     exclude: Podman containers; network Quadlet; OIDC
   tandoor:

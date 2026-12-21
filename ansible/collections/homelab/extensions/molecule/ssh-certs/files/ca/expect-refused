@@ -1,0 +1,30 @@
+#!/bin/sh
+# Run a request that the CA must refuse, and check why (ssh-certs verify_ca.yml).
+# Usage: molecule-expect-refused PATTERN COMMAND [ARGS...]
+# Exit 0: the command failed and PATTERN (ERE) is in its output or in the CA's journal
+# lines written meanwhile. 1: the command succeeded. 2: refused for another reason.
+set -u
+pattern=$1
+shift
+cursor=$(journalctl -u step-ca.service -n 0 --show-cursor -q 2>/dev/null | sed -n 's/^-- cursor: //p')
+if out=$("$@" 2>&1); then
+	printf 'ISSUED, expected a refusal: %s\n%s\n' "$*" "$out"
+	exit 1
+fi
+log=
+i=0
+while [ "$i" -lt 15 ]; do
+	if [ -n "$cursor" ]; then
+		log=$(journalctl -u step-ca.service --after-cursor="$cursor" -o cat -q 2>/dev/null)
+	else
+		log=$(journalctl -u step-ca.service -n 20 -o cat -q 2>/dev/null)
+	fi
+	if printf '%s\n%s\n' "$out" "$log" | grep -qE -- "$pattern"; then
+		echo "refused: $pattern"
+		exit 0
+	fi
+	i=$((i + 1))
+	sleep 0.2
+done
+printf 'refused, but not for /%s/\nCLI: %s\nCA log: %s\n' "$pattern" "$out" "$log"
+exit 2
