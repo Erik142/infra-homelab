@@ -47,6 +47,13 @@ argument_specs:
         elements: str
         required: false
         description: Networks that never trigger the login email. Defaults to loopback plus security_fail2ban_ignoreip.
+      security_ssh_login_notify_break_glass_keys:
+        type: list
+        elements: str
+        required: false
+        description: >-
+          Break-glass keys (OpenSSH public key lines or SHA256 fingerprints). A login
+          with one of them is mailed from any source, ignore list included, marked break-glass.
       security_fail2ban_findtime:
         type: int
         required: false

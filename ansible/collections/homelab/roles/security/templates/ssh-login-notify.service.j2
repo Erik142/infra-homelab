@@ -9,6 +9,8 @@ Type=simple
 # RESEND_API_KEY, NOTIFY_FROM, NOTIFY_TO: written by the notify_failure role.
 EnvironmentFile=/etc/hush/hook.env
 Environment="SSH_LOGIN_NOTIFY_IGNORE={{ security_ssh_login_notify_ignore | unique | join(',') }}"
+{# "<type> <base64>" or "SHA256:<fp>": the key comment is dropped (it may hold commas or quotes). #}
+Environment="SSH_LOGIN_NOTIFY_BREAK_GLASS={% for key in security_ssh_login_notify_break_glass_keys %}{{ key.split()[:2] | join(' ') }}{{ '' if loop.last else ',' }}{% endfor %}"
 {% if security_login_hush_html | bool %}
 Environment="SSH_LOGIN_NOTIFY_HUSH_HTML=1"
 {% endif %}

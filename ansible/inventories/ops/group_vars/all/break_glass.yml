@@ -1,0 +1,19 @@
+---
+# Break-glass key and static-key retirement for ops (ssh_authorized_keys role;
+# reqs/ssh-certificates-step-ca.md FR-31..36, BR-01). Not secret: a public key.
+
+# This host's break-glass key: one bare Ed25519 line ("ssh-ed25519 AAAA... comment",
+# no options), different on every host. The private half lives only in its own
+# 1Password item. Empty until the offline key ceremony (P0); while empty, every run
+# of this host's playbook fails at the ssh_authorized_keys role before any key changes.
+ssh_authorized_keys_break_glass_key: ""
+
+# Retirement flag. true removes the static keys in ssh_authorized_keys_list
+# (vars.yml) and keeps only the break-glass key. Flip it only after owner and
+# Semaphore certificate logins worked on this host, one host per apply, in the
+# order ci, ops, edge, nas (BR-01, BR-02; see the runbook in docs/).
+ssh_authorized_keys_retire_static_keys: false
+
+# A login with the break-glass key is mailed from any source, marked break-glass
+# (FR-36, security role). Derived from the key above; never paste a key here.
+security_ssh_login_notify_break_glass_keys: "{{ [ssh_authorized_keys_break_glass_key] | select | list }}"

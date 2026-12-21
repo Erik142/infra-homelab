@@ -1,41 +1,72 @@
 ---
-- name: Validate at least one authorized key is configured
+# Every check comes before the first change, so a bad configuration never
+# touches authorized_keys (FR-32).
+- name: Validate the break-glass key
   ansible.builtin.assert:
     that:
-      - ssh_authorized_keys_list | length > 0
+      - ssh_authorized_keys_break_glass_key is defined
+      - ssh_authorized_keys_break_glass_key is string
+      - ssh_authorized_keys_break_glass_key is match(ssh_authorized_keys_break_glass_regex)
+    fail_msg: >-
+      ssh_authorized_keys_break_glass_key must be one bare Ed25519 public key line
+      ("ssh-ed25519 AAAA... comment", no options). It is set per host in
+      group_vars/all/break_glass.yml from the offline key ceremony. Nothing was changed.
+      See roles/ssh_authorized_keys/README.md.
+    quiet: true
+
+- name: Validate at least one static key is configured while they are not retired
+  ansible.builtin.assert:
+    that:
+      - ssh_authorized_keys_retired or ssh_authorized_keys_list | length > 0
     fail_msg: >-
       ssh_authorized_keys_list is empty. Set it in group_vars. See
       roles/ssh_authorized_keys/README.md.
     quiet: true
 
+# A break-glass key in the static or revoked list would be removed on retirement
+# or by the revoked list; two entries with one body would also flap.
+- name: Fail when the break-glass key is also a static or revoked key
+  ansible.builtin.assert:
+    that:
+      - (ssh_authorized_keys_break_glass_key | regex_findall(ssh_authorized_keys_body_regex) | first)
+        not in ((ssh_authorized_keys_list + ssh_authorized_keys_revoked)
+                | map('regex_findall', ssh_authorized_keys_body_regex) | map('first') | list)
+    fail_msg: >-
+      ssh_authorized_keys_break_glass_key is also in ssh_authorized_keys_list or
+      ssh_authorized_keys_revoked. Use a separate key. Nothing was changed.
+    quiet: true
+
 # A key (matched on its type+body, ignoring options and comment) must never be
-# authorized and revoked at once. Fail before any change is made.
-- name: Fail when a key is in both ssh_authorized_keys_list and ssh_authorized_keys_revoked
+# authorized and revoked at once. Compared after the retirement flag is applied,
+# so retired static keys count as revoked only. Fail before any change is made.
+- name: Fail when a key is both authorized and revoked
   ansible.builtin.assert:
     that:
       - (item | regex_findall(ssh_authorized_keys_body_regex) | first | default(item))
-        not in (ssh_authorized_keys_list | map('regex_findall', ssh_authorized_keys_body_regex) | map('first') | list)
+        not in (ssh_authorized_keys_present | map('regex_findall', ssh_authorized_keys_body_regex) | map('first') | list)
     fail_msg: >-
       The key with comment '{{ item | regex_findall(ssh_authorized_keys_comment_regex) | first | default('unnamed key', true) }}'
       is in both ssh_authorized_keys_list and ssh_authorized_keys_revoked.
       Remove it from one of them.
     quiet: true
-  loop: "{{ ssh_authorized_keys_revoked }}"
+  loop: "{{ ssh_authorized_keys_absent }}"
   loop_control:
     label: "{{ item | regex_findall(ssh_authorized_keys_comment_regex) | first | default('unnamed key', true) }}"
 
-- name: Authorize the configured SSH keys for {{ ssh_authorized_keys_user }}
+- name: Authorize the break-glass key and the active SSH keys for {{ ssh_authorized_keys_user }}
   ansible.posix.authorized_key:
     user: "{{ ssh_authorized_keys_user }}"
     key: "{{ item }}"
     state: present
-  loop: "{{ ssh_authorized_keys_list }}"
+  loop: "{{ ssh_authorized_keys_present }}"
+  loop_control:
+    label: "{{ item | regex_findall(ssh_authorized_keys_comment_regex) | first | default('unnamed key', true) }}"
 
-- name: Remove the revoked SSH keys from {{ ssh_authorized_keys_user }}
+- name: Remove the revoked and retired SSH keys from {{ ssh_authorized_keys_user }}
   ansible.posix.authorized_key:
     user: "{{ ssh_authorized_keys_user }}"
     key: "{{ item }}"
     state: absent
-  loop: "{{ ssh_authorized_keys_revoked }}"
+  loop: "{{ ssh_authorized_keys_absent }}"
   loop_control:
     label: "{{ item | regex_findall(ssh_authorized_keys_comment_regex) | first | default('unnamed key', true) }}"
