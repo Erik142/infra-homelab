@@ -1,0 +1,68 @@
+---
+# Default variables for the `ssh_certificates` role (sshd trust for step-ca SSH
+# certificates). Off by default: rollout phase P2 turns it on per host.
+ssh_certificates_enabled: false
+
+# Which ssh_ca_hosts entry of the shared contract (inventories/shared/ssh_ca.yml) is
+# this host: the first of the host's groups that the contract names (nas, ops, ci, edge).
+ssh_certificates_host_id: "{{ group_names | intersect(ssh_ca_hosts | default({}) | list) | first | default('') }}"
+
+# User CA public keys sshd trusts (FR-20): active and standby, from the contract.
+ssh_certificates_user_ca_keys: >-
+  {{ [ssh_ca_user_ca_key_active | default(''), ssh_ca_user_ca_key_standby | default('')] | select | list }}
+
+# Account the owner and Semaphore principals map to, and the principal names.
+ssh_certificates_account: "{{ ssh_ca_account | default('erikwahlberger') }}"
+ssh_certificates_owner_principal: "{{ ssh_ca_owner_principal | default('owner') }}"
+ssh_certificates_semaphore_principal: "{{ ssh_ca_semaphore_principal | default('semaphore') }}"
+
+# Sources each principal is accepted from on this host (FR-21, FR-22, BR-11): the
+# host's contract row, plus the Mac's ZeroTier address for the owner when it is set.
+ssh_certificates_owner_sources: >-
+  {{ ((ssh_ca_hosts | default({})).get(ssh_certificates_host_id, {}).get('owner_sources', []))
+     + ([ssh_ca_owner_mac_zerotier_address ~ '/32'] if (ssh_ca_owner_mac_zerotier_address | default('')) else []) }}
+ssh_certificates_semaphore_sources: >-
+  {{ (ssh_ca_hosts | default({})).get(ssh_certificates_host_id, {}).get('semaphore_sources', []) }}
+
+# Revocation list (FR-23, FR-41): sshd refuses every entry. Empty by default; set per
+# host in inventories/<host>/group_vars/all/ssh_certificates.yml. One entry per item:
+#   "serial: <n>" or "serial: <n>-<m>"  certificate serials, from any CA
+#   "id: <key id>"                      certificate key IDs, from any CA
+#   "<type> <base64> [comment]"         a public key, certificate or CA key (a revoked
+#                                       CA key refuses every certificate it signed)
+#   "key: <type> <base64>", "sha256: <hash>"  the other ssh-keygen KRL spec forms
+ssh_certificates_revoked: []
+
+# Files the role writes. The drop-in holds every certificate directive (FR-58).
+ssh_certificates_user_ca_keys_file: /etc/ssh/ssh_user_ca_keys.pub
+ssh_certificates_principals_dir: /etc/ssh/auth_principals
+ssh_certificates_dropin: /etc/ssh/sshd_config.d/10-ssh-certificates.conf
+# The KRL sshd reads (RevokedKeys), and the revocation list it was last built from: a
+# changed list rebuilds the KRL, an unchanged one leaves it alone.
+ssh_certificates_krl_file: /etc/ssh/ssh_revoked_keys.krl
+ssh_certificates_krl_spec_file: /etc/ssh/ssh_revoked_keys.spec
+# The host certificate. The drop-in names it in HostCertificate only while the file
+# exists and is an Ed25519 host certificate. It certifies the host key below.
+ssh_certificates_host_certificate_file: /etc/ssh/ssh_host_ed25519_key-cert.pub
+ssh_certificates_host_key_file: /etc/ssh/ssh_host_ed25519_key
+
+# --- Host certificates (FR-26..30) -------------------------------------------------
+# The CA (shared contract). The renewal timer fetches the root certificate once,
+# checked against the fingerprint, into ssh_certificates_ca_root_file.
+ssh_certificates_ca_url: "{{ ssh_ca_url | default('') }}"
+ssh_certificates_ca_root_fingerprint: "{{ ssh_ca_root_fingerprint | default('') }}"
+ssh_certificates_ca_root_file: /etc/ssh/ssh_ca_root.crt
+# The active host CA key: a certificate signed by another key is reissued (FR-26).
+ssh_certificates_host_ca_key: "{{ ssh_ca_host_ca_key_active | default('') }}"
+# The certificate's principals: this host's connection names (BR-05) and extras.
+ssh_certificates_host_principals: >-
+  {{ ((ssh_ca_hosts | default({})).get(ssh_certificates_host_id, {}).get('connection_names', [])
+     + (ssh_ca_hosts | default({})).get(ssh_certificates_host_id, {}).get('connection_names_extra', []))
+     | unique | list }}
+
+# Workstation bootstrap (--tags ssh_certificates,ssh_host_cert_bootstrap). The
+# certificate is signed on this host, never on the target: it needs the step CLI and
+# reaches the CA. The password comes from 1Password on the controller (`op read` of
+# this reference, FR-57) and only when a certificate is issued.
+ssh_certificates_bootstrap_delegate_host: localhost
+ssh_certificates_bootstrap_password_ref: "{{ ssh_ca_host_bootstrap_password_ref | default('') }}"

@@ -1,0 +1,68 @@
+---
+# Compares the installed host certificate with FR-26/FR-27 and sets
+# ssh_certificates_host_cert_reasons: why the host needs a new certificate (empty: it
+# does not). Read-only, on the target, with ssh-keygen and date only: a run that finds a
+# valid certificate needs no CA, no step CLI and no password.
+- name: Read the host key's fingerprint
+  ansible.builtin.command:
+    argv: [ssh-keygen, -l, -f, "{{ ssh_certificates_host_key_file }}.pub"]
+  register: ssh_certificates_hc_host_key
+  check_mode: false
+  changed_when: false
+
+- name: Read the active host CA key's fingerprint
+  ansible.builtin.command:
+    argv: [ssh-keygen, -l, -f, "-"]
+    stdin: "{{ ssh_certificates_host_ca_key }}"
+  register: ssh_certificates_hc_ca_key
+  check_mode: false
+  changed_when: false
+
+- name: Look for the host certificate
+  ansible.builtin.stat:
+    path: "{{ ssh_certificates_host_certificate_file }}"
+  register: ssh_certificates_hc_stat
+
+- name: Read the host certificate
+  ansible.builtin.command:
+    argv: [ssh-keygen, -L, -f, "{{ ssh_certificates_host_certificate_file }}"]
+  register: ssh_certificates_hc_cert
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  when: ssh_certificates_hc_stat.stat.exists
+
+# ssh-keygen -L prints the validity in the host's local time, so the deadline is the
+# host's local time too; both are YYYY-MM-DDTHH:MM:SS and compare as strings.
+- name: Read the time a certificate must still be valid at
+  ansible.builtin.command:
+    argv: [date, -d, "+{{ ssh_certificates_renew_before_hours }} hours", "+%Y-%m-%dT%H:%M:%S"]
+  register: ssh_certificates_hc_deadline
+  check_mode: false
+  changed_when: false
+
+- name: Decide whether the host needs a new certificate
+  vars:
+    ssh_certificates_hc_text: "{{ ssh_certificates_hc_cert.stdout if (ssh_certificates_hc_cert.rc | default(1)) == 0 else '' }}"
+    ssh_certificates_hc_principals: >-
+      {{ (ssh_certificates_hc_text | regex_findall('(?s)Principals:[ \t]*\n(.*?)\n[ \t]*Critical Options:') | first | default('')).split() }}
+    # "Valid: from A to B"; "forever" or "to forever" never expire.
+    ssh_certificates_hc_valid_to: "{{ ssh_certificates_hc_text | regex_findall('(?m)^\\s*Valid: .* to (\\S+)$') | first | default('forever') }}"
+  ansible.builtin.set_fact:
+    ssh_certificates_host_cert_reasons: >-
+      {{ ['missing'] if not ssh_certificates_hc_stat.stat.exists
+         else (['not an Ed25519 host certificate']
+               if ssh_certificates_hc_text is not search('Type: ssh-ed25519-cert-v01@openssh\.com host certificate')
+         else (
+           (['principals differ from ' ~ ssh_certificates_host_principals | join(',')]
+            if ssh_certificates_hc_principals | unique | sort != ssh_certificates_host_principals | unique | sort else [])
+           + (['not for this host key']
+              if (ssh_certificates_hc_text | regex_findall('Public key: \S+ (SHA256:\S+)') | first | default(''))
+                 != ssh_certificates_hc_host_key.stdout.split()[1] else [])
+           + (['signed by another CA than the active host CA key']
+              if (ssh_certificates_hc_text | regex_findall('Signing CA: \S+ (SHA256:\S+)') | first | default(''))
+                 != ssh_certificates_hc_ca_key.stdout.split()[1] else [])
+           + (['expired or expires within ' ~ ssh_certificates_renew_before_hours ~ ' h']
+              if ssh_certificates_hc_valid_to != 'forever'
+                 and ssh_certificates_hc_valid_to <= ssh_certificates_hc_deadline.stdout | trim else [])
+         )) }}

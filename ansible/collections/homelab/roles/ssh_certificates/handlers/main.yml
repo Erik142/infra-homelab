@@ -1,0 +1,12 @@
+---
+# Reload, not restart: a restart drops the connection a self-run is using. Unique
+# name: the security role has its own "Reload sshd". Notified when the bootstrap
+# installs a new host certificate (FR-30); the renewal script reloads sshd itself.
+# The drop-in and the rollback reload sshd with ordered tasks instead
+# (tasks/trust.yml, tasks/rollback.yml); the CA key, principals and KRL files need no
+# reload, sshd reads them at every login.
+- name: Reload sshd for certificate trust
+  ansible.builtin.systemd:
+    name: sshd
+    state: reloaded
+  when: not ansible_check_mode

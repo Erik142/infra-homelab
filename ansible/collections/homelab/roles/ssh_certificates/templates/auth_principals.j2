@@ -1,0 +1,4 @@
+# {{ ansible_managed }}
+# Certificate principals accepted for {{ ssh_certificates_account }}, each only from its sources (FR-21, FR-22).
+from="{{ ssh_certificates_owner_sources | join(',') }}" {{ ssh_certificates_owner_principal }}
+from="{{ ssh_certificates_semaphore_sources | join(',') }}" {{ ssh_certificates_semaphore_principal }}

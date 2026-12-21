@@ -1,0 +1,114 @@
+---
+argument_specs:
+  main:
+    short_description: sshd trust for step-ca SSH certificates.
+    description:
+      - Writes the trusted user CA keys, the principals file and one sshd drop-in.
+      - Renews the host certificate daily through SSHPOP; issues it at a workstation bootstrap (tag ssh_host_cert_bootstrap).
+      - Off by default. Values default to the shared contract inventories/shared/ssh_ca.yml.
+    options:
+      ssh_certificates_enabled:
+        type: bool
+        required: false
+        description: Turn certificate trust on for this host (rollout phase P2).
+      ssh_certificates_host_id:
+        type: str
+        required: false
+        description: Key of this host in ssh_ca_hosts (nas, ops, ci, edge). Default the first matching group name.
+      ssh_certificates_user_ca_keys:
+        type: list
+        elements: str
+        required: false
+        description: OpenSSH user CA public keys sshd trusts (active and standby).
+      ssh_certificates_account:
+        type: str
+        required: false
+        description: Account the owner and Semaphore principals map to.
+      ssh_certificates_owner_principal:
+        type: str
+        required: false
+        description: Principal of the owner's certificates.
+      ssh_certificates_semaphore_principal:
+        type: str
+        required: false
+        description: Principal of Semaphore's certificates.
+      ssh_certificates_owner_sources:
+        type: list
+        elements: str
+        required: false
+        description: Addresses or CIDRs the owner principal is accepted from on this host (BR-11).
+      ssh_certificates_semaphore_sources:
+        type: list
+        elements: str
+        required: false
+        description: Addresses or CIDRs the Semaphore principal is accepted from on this host (BR-04).
+      ssh_certificates_revoked:
+        type: list
+        elements: str
+        required: false
+        description:
+          - Revocation list rendered as a KRL (FR-23). One ssh-keygen KRL spec line per item, serials and key IDs for any CA.
+          - "Forms: 'serial: <n>[-<m>]', 'id: <key id>', a public key, certificate or CA key line, 'key: <key>', 'sha256: <hash>'."
+      ssh_certificates_user_ca_keys_file:
+        type: path
+        required: false
+        description: File named by TrustedUserCAKeys.
+      ssh_certificates_principals_dir:
+        type: path
+        required: false
+        description: Directory of the per-account principals files (AuthorizedPrincipalsFile <dir>/%u).
+      ssh_certificates_dropin:
+        type: path
+        required: false
+        description: The sshd_config.d drop-in that holds every certificate directive.
+      ssh_certificates_krl_file:
+        type: path
+        required: false
+        description: The KRL named by RevokedKeys.
+      ssh_certificates_krl_spec_file:
+        type: path
+        required: false
+        description: Copy of the revocation list the installed KRL was built from (a change rebuilds the KRL).
+      ssh_certificates_host_certificate_file:
+        type: path
+        required: false
+        description: Ed25519 host certificate; named by HostCertificate while it exists.
+      ssh_certificates_host_key_file:
+        type: path
+        required: false
+        description: The Ed25519 host private key the certificate certifies (its .pub is next to it).
+      ssh_certificates_ca_url:
+        type: str
+        required: false
+        description: step-ca URL (https://host:port). Default ssh_ca_url from the shared contract.
+      ssh_certificates_ca_root_fingerprint:
+        type: str
+        required: false
+        description: SHA-256 fingerprint of the CA root (64 lowercase hex). Default ssh_ca_root_fingerprint.
+      ssh_certificates_ca_root_file:
+        type: path
+        required: false
+        description: Where the renewal timer keeps the CA root, fetched once and checked against the fingerprint.
+      ssh_certificates_host_ca_key:
+        type: str
+        required: false
+        description: Active host CA public key (OpenSSH line); a certificate signed by another key is reissued.
+      ssh_certificates_host_principals:
+        type: list
+        elements: str
+        required: false
+        description: Host certificate principals. Default this host's connection_names plus connection_names_extra.
+      ssh_certificates_bootstrap_delegate_host:
+        type: str
+        required: false
+        description: Host that signs at bootstrap (step CLI, reaches the CA, gets the password). Default localhost.
+      ssh_certificates_bootstrap_password_ref:
+        type: str
+        required: false
+        description: 1Password reference (op://...) of the host bootstrap provisioner password. Default ssh_ca_host_bootstrap_password_ref.
+      ssh_certificates_bootstrap_password:
+        type: str
+        required: false
+        no_log: true
+        description:
+          - Host bootstrap provisioner password, replacing the 1Password lookup. Tests only; never set it in an inventory (FR-57).
