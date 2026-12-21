@@ -60,3 +60,8 @@ vault_hush_resend_key: ""
 vault_hush_oidc_secret: ""
 # Reply secret for n8n's alert replies (phase 2b). Generate with: openssl rand -hex 32
 vault_hush_remediation_secret: ""
+
+# --- SSH certificates (roles/semaphore_ssh_cert) --------------------------------
+# Semaphore provisioner password, from the offline key ceremony
+# (vault-ops/semaphore_provisioner.password; also in 1Password). Never in nas' Vault.
+vault_semaphore_ssh_cert_provisioner_password: ""

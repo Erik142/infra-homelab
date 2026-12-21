@@ -37,6 +37,25 @@
       See roles/semaphore/README.md.
     quiet: true
 
+# SSH certificates (FR-14, FR-18): both host CA keys (active, standby) are needed for the
+# @cert-authority file, and the connection names from the shared contract.
+- name: Validate the SSH certificate inputs
+  ansible.builtin.assert:
+    that:
+      - semaphore_ssh_ca_host_ca_keys | length == 2
+      - semaphore_ssh_ca_host_ca_keys | reject('match', '(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)) AAAA[0-9A-Za-z+/=]+( .*)?$') | list | length == 0
+      - semaphore_ssh_ca_revoked_host_ca_keys | reject('match', '(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)) AAAA[0-9A-Za-z+/=]+( .*)?$') | list | length == 0
+      - semaphore_ssh_ca_hosts | length > 0
+      - semaphore_ssh_ca_dir is match('/[^\\s]*[^/\\s]$')
+    fail_msg: >-
+      semaphore_ssh_ca_enabled is true, but semaphore_ssh_ca_host_ca_keys is not the two
+      host CA public keys (ssh_ca_host_ca_key_active and _standby in
+      inventories/shared/ssh_ca.yml), semaphore_ssh_ca_revoked_host_ca_keys has a value that
+      is not an OpenSSH public key, semaphore_ssh_ca_hosts (ssh_ca_hosts) is empty, or
+      semaphore_ssh_ca_dir is not an absolute path. Nothing was changed.
+    quiet: true
+  when: semaphore_ssh_ca_enabled | bool
+
 # The migrated database is the data (SH-E-01). stat works in check mode too.
 - name: Look for the migrated Semaphore database
   ansible.builtin.stat:
@@ -131,6 +150,9 @@
     mode: "0644"
   when: semaphore_design == 'primary'
   notify: Restart semaphore
+
+- name: Set up the SSH certificate files
+  ansible.builtin.import_tasks: ssh_ca.yml
 
 - name: Deploy the Semaphore container
   ansible.builtin.include_role:
