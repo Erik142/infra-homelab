@@ -44,7 +44,8 @@ def load(path: Path):
 
 
 def role_text() -> str:
-    return "\n".join(p.read_text() for p in sorted(ROLE.rglob("*")) if p.is_file())
+    files = (p for p in sorted(ROLE.rglob("*")) if p.is_file() and "__pycache__" not in p.parts)
+    return "\n".join(p.read_text() for p in files)
 
 
 def load_script():
