@@ -19,7 +19,7 @@
     that: step_ca_empty_inputs | from_json | length == 0
     fail_msg: >-
       step_ca_enabled is true, but these inputs are empty: {{ step_ca_empty_inputs | from_json | join(', ') }}.
-      Set them in inventories/nas/group_vars/all/step_ca.yml (secrets as vault_* in vault.yml);
+      Set them in inventories/nas/group_vars/all/step_ca.yml (secrets as vault_* in inventories/nas/ca_vault.yml);
       the step_ca_ssh_*_public_key, step_ca_root_fingerprint and step_ca_owner_mac_address
       defaults read inventories/shared/ssh_ca.yml. See roles/step_ca/README.md.
     quiet: true

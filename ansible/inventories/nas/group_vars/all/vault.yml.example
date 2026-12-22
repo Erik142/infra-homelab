@@ -159,19 +159,3 @@ vault_n8n_diag_ssh_key: |
 # Pull requests read, Actions read (CI runs and failed-run logs). Checks is not a fine-grained
 # token permission (GitHub Apps only). Nothing else; Workflows stays off.
 vault_n8n_github_token: "REPLACE-with-fine-grained-github-token"
-
-# --- step-ca SSH certificate authority (step_ca role, rollout phase P1) -------------
-# From the key ceremony's vault-nas/ directory (scripts/ssh-ca-ceremony.py), as is.
-# The keys are password-encrypted PEM (block scalars); each password is one line.
-# The same items also go to 1Password. Never the root or a standby key (1Password only).
-vault_step_ca_intermediate_key: |
-  REPLACE-with-vault-nas/intermediate_ca.key
-vault_step_ca_intermediate_password: "REPLACE-with-vault-nas/intermediate_ca.password"
-vault_step_ca_ssh_user_ca_key: |
-  REPLACE-with-vault-nas/ssh_user_ca_active.key
-vault_step_ca_ssh_user_ca_password: "REPLACE-with-vault-nas/ssh_user_ca_active.password"
-vault_step_ca_ssh_host_ca_key: |
-  REPLACE-with-vault-nas/ssh_host_ca_active.key
-vault_step_ca_ssh_host_ca_password: "REPLACE-with-vault-nas/ssh_host_ca_active.password"
-# Pocket ID client secret of the "step-ca" client (step-ca shows it to every client).
-vault_step_ca_oidc_client_secret: "REPLACE-with-pocket-id-client-secret"

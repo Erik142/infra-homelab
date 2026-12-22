@@ -267,11 +267,21 @@ class Secrets(unittest.TestCase):
         validate = (ROLE / "tasks" / "validate.yml").read_text()
         self.assertIn("step_ca_backup_sources", validate)
 
+    def test_ca_secrets_stay_out_of_semaphores_vault(self):
+        """CA secrets live outside group_vars under vault id "ca", which Semaphore lacks."""
+        inventory = NAS.parent.parent
+        self.assertNotIn("vault_step_ca_", (NAS / "vault.yml.example").read_text())
+        self.assertEqual(load(NAS / "step_ca.yml")["step_ca_secrets_file"], "{{ inventory_dir }}/ca_vault.yml")
+        secrets = inventory / "ca_vault.yml"
+        if secrets.exists():
+            self.assertTrue(secrets.read_text().startswith("$ANSIBLE_VAULT;1.2;AES256;ca\n"))
+        self.assertNotIn(".vault_pass_ca", (ANSIBLE / "ansible.cfg").read_text())
+
     def test_nas_inventory_wires_vault_and_stays_off(self):
         """Secrets come from vault_* names the example documents; P1 enables the CA."""
         step_ca = load(NAS / "step_ca.yml")
         self.assertIs(step_ca["step_ca_enabled"], False)
-        example = load(NAS / "vault.yml.example")
+        example = load(NAS.parent.parent / "ca_vault.yml.example")
         text = (NAS / "step_ca.yml").read_text()
         for name in re.findall(r"\b(vault_step_ca_[a-z0-9_]+)", text):
             self.assertIn(name, example)

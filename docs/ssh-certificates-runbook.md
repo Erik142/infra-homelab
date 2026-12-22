@@ -42,7 +42,7 @@ An owner login over a public name (`ops.de.wahlberger.dev`, `ci.de.wahlberger.de
 
 ## Offline key ceremony
 
-Run once, on an offline machine with `step` and `ssh-keygen` installed (P0, BR-10). The output directory must live only in memory or encrypted: a RAM disk, or a mounted encrypted disk image that you delete afterwards. Never a cloud-synced folder (iCloud Drive, Dropbox, or `~/Desktop` and `~/Documents` while macOS syncs them to iCloud), and never a folder a backup tool (Time Machine) copies. The private CA keys are encrypted, but their passwords sit next to them in the same directory. On macOS, for example, a 64 MB RAM disk: `diskutil erasevolume APFS ceremony $(hdiutil attach -nomount ram://131072)`; eject it after storing the groups.
+Run once, on an offline machine with `step` and `ssh-keygen` installed (P0, BR-10). The output directory must live only in memory or encrypted: a RAM disk, or a mounted encrypted disk image that you delete afterwards. Never a cloud-synced folder (iCloud Drive, Dropbox, or `~/Desktop` and `~/Documents` while macOS syncs them to iCloud), and never a folder a backup tool (Time Machine) copies. The private CA keys are encrypted, but their passwords sit next to them in the same directory. On macOS, for example, a 64 MB RAM disk: `diskutil erasevolume APFS ceremony $(hdiutil attach -nomount ram://131072 | tr -d "[:space:]")`; eject it after storing the groups.
 
 ```sh
 python3 scripts/ssh-ca-ceremony.py /path/outside/every/git/repo/ceremony-out
@@ -62,13 +62,21 @@ Store each group as `manifest.json` says, then delete the output directory:
 | Group | Goes to |
 |---|---|
 | `onepassword-only/`: `root_ca.*`, `ssh_user_ca_standby.*`, `ssh_host_ca_standby.*`, `break_glass_<host>.*` (4), `host_bootstrap_provisioner.password` | 1Password only, one item per key with its password. Never on a host, in the repo or in a backup (FR-03). Break-glass keys: separate items, not in the 1Password SSH agent. |
-| `vault-nas/`: `intermediate_ca.*`, `ssh_user_ca_active.*`, `ssh_host_ca_active.*` | `nas` Vault (`vault_step_ca_*`, see `inventories/nas/group_vars/all/vault.yml.example`) and 1Password |
+| `vault-nas/`: `intermediate_ca.*`, `ssh_user_ca_active.*`, `ssh_host_ca_active.*` | CA Vault `inventories/nas/ca_vault.yml` (`vault_step_ca_*`, see [CA Vault](#ca-vault)) and 1Password |
 | `vault-ops/`: `semaphore_provisioner.password` | `ops` Vault (`vault_semaphore_ssh_cert_provisioner_password`) and 1Password. Not on `nas` (BR-09). |
 | `public/` | the repo, see P0 |
 
 Standby private keys are live credentials: every host trusts them permanently (R4). Their protection is 1Password's.
 
 The script has no mode that makes only one new key. A rotation that needs a new standby pair runs it again and uses only the new standby files; discard the rest (`TODO: verify` that no other new key leaks into an inventory).
+
+### CA Vault
+
+The `vault_step_ca_*` values are in `inventories/nas/ca_vault.yml` under vault id `ca`, not in the `nas` Vault. Semaphore holds the `nas` Vault password, so a copy of it plus the repo would otherwise decrypt the CA keys offline and allow forged certificates. This does not help against live `ops` root, which reaches `nas` root through Semaphore's `become` (see the compromise analysis in the spec).
+
+- Password: its own 1Password item `op://DevOps/Ansible Vault - step-ca/password`. Never in Semaphore.
+- Create, from `ansible/`: `ansible-vault create --vault-id ca@.vault_pass_ca.sh --encrypt-vault-id ca inventories/nas/ca_vault.yml` (copy `ca_vault.yml.example`).
+- Every workstation `nas` run that reaches the `step_ca` role needs `--vault-id ca@.vault_pass_ca.sh`.
 
 ## Rollout phases
 
@@ -90,14 +98,14 @@ Order and gates are the owner's. Each phase has its own rollback. Do not start a
 
 ### P1 CA on nas, ZeroTier rule, restore drill
 
-1. In Pocket ID's UI create the client `step-ca`: callback URL `http://127.0.0.1:10000`, restricted to one group that holds only you (A3). Note client ID and secret (step-ca publishes the secret to any client on `/provisioners`; treat it as non-secret, keep it in the `nas` Vault anyway). Read your Pocket ID subject (`sub`) and email. Whether Pocket ID accepts the step CLI's PKCE flow with a client secret is not verified (spike): the gate below proves it.
+1. In Pocket ID's UI create the client `step-ca`: callback URL `http://127.0.0.1:10000`, restricted to one group that holds only you (A3). Note client ID and secret (step-ca publishes the secret to any client on `/provisioners`; treat it as non-secret, keep it in the CA Vault anyway). Read your Pocket ID subject (`sub`) and email. Whether Pocket ID accepts the step CLI's PKCE flow with a client secret is not verified (spike): the gate below proves it.
 2. In ZeroTier Central pin the Mac's address and read the MikroTik member ID (A10). Set `ssh_ca_owner_mac_zerotier_address` in the shared file.
-3. Fill `inventories/nas/group_vars/all/step_ca.yml` (OIDC client ID, `step_ca_owner_subject`, `step_ca_owner_email`), put the `vault_step_ca_*` values into the `nas` Vault, and set `step_ca_enabled: true`. Enabled with an empty value, the role fails before any change and names it.
+3. Fill `inventories/nas/group_vars/all/step_ca.yml` (OIDC client ID, `step_ca_owner_subject`, `step_ca_owner_email`), put the `vault_step_ca_*` values into the [CA Vault](#ca-vault), and set `step_ca_enabled: true`. Enabled with an empty value, the role fails before any change and names it.
 4. Check, then apply. The `firewall` tag must run in the same apply (the role fails unless the port's rich rules are exactly the two allowed sources); `notify_failure` and `hush_recovery` carry the unit into the failure mail and the Hush recovery list.
 
 ```sh
-ansible-playbook wahlberger.homelab.nas --tags firewall,notify_failure,step_ca,hush_recovery --check --diff
-ansible-playbook wahlberger.homelab.nas --tags firewall,notify_failure,step_ca,hush_recovery
+ansible-playbook wahlberger.homelab.nas --tags firewall,notify_failure,step_ca,hush_recovery --vault-id ca@.vault_pass_ca.sh --check --diff
+ansible-playbook wahlberger.homelab.nas --tags firewall,notify_failure,step_ca,hush_recovery --vault-id ca@.vault_pass_ca.sh
 ```
 
 5. Verify (all below), then add the ZeroTier rule and run its live tests: [ZeroTier rule and live test](#zerotier-rule-and-live-test).
@@ -250,11 +258,11 @@ The break-glass key has no `from=` option on purpose: it works from anywhere. Ea
 
 Hosts trust the active and the standby user CA key (FR-20), so making the standby active changes no trust list and no client file before the CA signs with it (FR-40). Procedure, planned or after a `nas` compromise (FR-41):
 
-1. From 1Password take the standby user CA private key and password. In the `nas` Vault replace `vault_step_ca_ssh_user_ca_key` and `vault_step_ca_ssh_user_ca_password` with them. In `inventories/shared/ssh_ca.yml` swap `ssh_ca_user_ca_key_active` and `ssh_ca_user_ca_key_standby` (the old active key is the standby for now, so every trust list keeps both keys). Check, then apply only the CA:
+1. From 1Password take the standby user CA private key and password. In the [CA Vault](#ca-vault) replace `vault_step_ca_ssh_user_ca_key` and `vault_step_ca_ssh_user_ca_password` with them. In `inventories/shared/ssh_ca.yml` swap `ssh_ca_user_ca_key_active` and `ssh_ca_user_ca_key_standby` (the old active key is the standby for now, so every trust list keeps both keys). Check, then apply only the CA:
 
 ```sh
-ansible-playbook wahlberger.homelab.nas --tags step_ca --check --diff
-ansible-playbook wahlberger.homelab.nas --tags step_ca
+ansible-playbook wahlberger.homelab.nas --tags step_ca --vault-id ca@.vault_pass_ca.sh --check --diff
+ansible-playbook wahlberger.homelab.nas --tags step_ca --vault-id ca@.vault_pass_ca.sh
 ```
 
    The role fails if the running CA's `/ssh/roots` differ from the contract's active keys. Fetch a new owner certificate and log in: it is accepted, because the new active key was the standby.

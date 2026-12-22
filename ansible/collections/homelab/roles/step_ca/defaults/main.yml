@@ -9,6 +9,10 @@
 
 step_ca_enabled: false
 
+# Vault file holding the CA secrets, loaded only while enabled. Kept out of group_vars and
+# under its own vault id, so Semaphore cannot decrypt it. "" loads nothing.
+step_ca_secrets_file: ""
+
 # --- Shared contract (inventories/shared/ssh_ca.yml) ------------------------------
 step_ca_url: "{{ ssh_ca_url | default('') }}"
 step_ca_root_fingerprint: "{{ ssh_ca_root_fingerprint | default('') }}"

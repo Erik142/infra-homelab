@@ -1,7 +1,7 @@
 ## Feature: Issue SSH user and host certificates from step-ca
 status:            ready
 priority:          must
-version:           1.2
+version:           1.3
 
 ### Problem Statement
 Every managed host (`nas`, `ops`, `ci`, `edge`) authorizes long-lived static keys: the owner's personal key, the Semaphore automation key and, on `nas`, the retired Pi Semaphore key. A leaked key stays valid until someone edits four inventories, and clients trust host keys on first use. The owner wants short-lived user certificates (owner and Semaphore) and host certificates from one CA, with no path that locks the owner out, and with login still possible when the CA host or `edge` (Pocket ID) is down.
@@ -45,7 +45,7 @@ CA service (`nas`)
 - FR-51 [Must]: The CA container shall run as a non-root `User=`, with `NoNewPrivileges`, `DropCapability=ALL`, and an image pinned by digest.
 - FR-52 [Must]: Ansible shall render the CA configuration with exactly four provisioners (OIDC owner, JWK Semaphore, JWK host bootstrap, SSHPOP), each OIDC/JWK provisioner with its own SSH `templateFile`, and remote administration disabled (`enableAdmin: false`). Open-source step-ca ignores provisioner `policy` (spike T-01), so these templates are the enforcement.
 - FR-53 [Must]: Every provisioner shall deny X.509 certificate issuance (each OIDC/JWK provisioner has an X.509 template that always fails; SSHPOP has no X.509 signing).
-- FR-02 [Must]: The CA shall store the intermediate X.509 key and the active user and host CA keys encrypted, with passwords held in `nas`' Ansible Vault and in 1Password.
+- FR-02 [Must]: The CA shall store the intermediate X.509 key and the active user and host CA keys encrypted, with passwords held in an Ansible Vault file of `nas` under its own vault id, whose password Semaphore does not hold, and in 1Password.
 - FR-03 [Must]: The X.509 root private key and both standby SSH CA private keys shall exist only in 1Password: not on any host, in the repo, or in any backup.
 - FR-64 [Must]: If `/provisioners` reports the OIDC provisioner as `Uninitialized`, then a watchdog timer on `nas` shall reload the CA (SIGHUP) within 5 min, without interrupting the JWK and SSHPOP provisioners.
 - FR-04 [Must]: If the CA unit fails, then it shall trigger `notify-failure@%n.service`, and the unit shall be listed in `nas`' `hush_recovery_units`.
@@ -170,7 +170,7 @@ Compromise analysis (input to BR-06 and FR-46)
 | MikroTik ZeroTier member ID | str (10 hex) | yes | the only member exempt from FR-50 |
 | owner source list per host | list[CIDR] | yes | BR-11; no public address, no `10.243.0.0/16` |
 | Pocket ID client ID / secret | str | yes | client restricted to one Pocket ID group (A3); step-ca publishes the secret on `/provisioners`, so it is treated as non-secret |
-| CA key passwords (intermediate, active user CA, active host CA) | str | yes | `nas` Vault + 1Password; ≥ 128 bit random |
+| CA key passwords (intermediate, active user CA, active host CA) | str | yes | CA Vault (id `ca`) + 1Password; ≥ 128 bit random |
 | Semaphore provisioner password | str | yes | ≥ 128 bit random (step-ca publishes encrypted JWK keys to any client); BR-09 |
 | host bootstrap provisioner password | str | yes | ≥ 128 bit random; FR-57 |
 | active and standby CA public keys (user, host) | str (OpenSSH) | yes | 4 distinct keys |

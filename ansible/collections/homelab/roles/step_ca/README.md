@@ -81,12 +81,13 @@ unexpectedly or the reload fails.
 ## Inputs
 
 All set in `inventories/nas/group_vars/all/step_ca.yml` (secrets as `vault_step_ca_*`
-in the Vault) or read from the shared contract `inventories/shared/ssh_ca.yml`. While
+in `inventories/nas/ca_vault.yml`, vault id `ca`; pass `--vault-id ca@.vault_pass_ca.sh`) or read from the shared contract `inventories/shared/ssh_ca.yml`. While
 enabled, an empty one fails the run before any change, naming it.
 
 | Variable | Source |
 |---|---|
 | `step_ca_root_certificate`, `step_ca_intermediate_certificate` | ceremony `public/*.crt` |
+| `step_ca_secrets_file` | path of the CA Vault file, loaded only while enabled |
 | `step_ca_intermediate_key` / `_password` | Vault (`vault-nas/intermediate_ca.*`) |
 | `step_ca_ssh_user_ca_key` / `_password` | Vault (`vault-nas/ssh_user_ca_active.*`) |
 | `step_ca_ssh_host_ca_key` / `_password` | Vault (`vault-nas/ssh_host_ca_active.*`) |

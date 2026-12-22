@@ -5,6 +5,12 @@
 - name: Deploy the CA
   when: step_ca_enabled | bool
   block:
+    - name: Load the CA secrets (own vault id, not decryptable by Semaphore)
+      ansible.builtin.include_vars:
+        file: "{{ step_ca_secrets_file }}"
+      when: step_ca_secrets_file | length > 0
+      no_log: true
+
     - name: Validate the inputs (before any change)
       ansible.builtin.import_tasks: validate.yml
 

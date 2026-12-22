@@ -227,6 +227,8 @@
     - role: wahlberger.homelab.step_ca
       vars:
         step_ca_enabled: true
+        # The secrets come from the ceremony below, not from a CA Vault file.
+        step_ca_secrets_file: ""
         step_ca_root_certificate: "{{ ca_ceremony['public/root_ca.crt'] }}"
         step_ca_root_fingerprint: "{{ ca_ceremony['public/root_ca.fingerprint'] }}"
         step_ca_intermediate_certificate: "{{ ca_ceremony['public/intermediate_ca.crt'] }}"

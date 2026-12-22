@@ -6,7 +6,7 @@
 # no options), different on every host. The private half lives only in its own
 # 1Password item. Empty until the offline key ceremony (P0); while empty, every run
 # of this host's playbook fails at the ssh_authorized_keys role before any key changes.
-ssh_authorized_keys_break_glass_key: ""
+ssh_authorized_keys_break_glass_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIaejAy61z4MTQs4h86nCczqe6rY5DuUDc1lDUJJg8MM break-glass@ci"
 
 # Retirement flag. true removes the static keys in ssh_authorized_keys_list
 # (vars.yml) and keeps only the break-glass key. Flip it only after owner and

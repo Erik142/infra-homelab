@@ -13,6 +13,10 @@ argument_specs:
         type: bool
         required: false
         description: Deploy the CA (rollout phase P1). False changes nothing.
+      step_ca_secrets_file:
+        type: str
+        required: false
+        description: Vault file with the CA secrets, loaded only while enabled. Empty loads nothing.
       step_ca_url:
         type: str
         required: false
