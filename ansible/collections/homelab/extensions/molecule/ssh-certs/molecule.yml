@@ -52,6 +52,9 @@ provisioner:
       host_vars: ${MOLECULE_SCENARIO_DIRECTORY}/inventory/host_vars
   env:
     ANSIBLE_CALLBACKS_ENABLED: ansible.posix.profile_tasks
+    # Every task is a docker exec; pipelining cuts the round trips per task. Also reaches
+    # the role re-runs verify starts, which inherit this environment.
+    ANSIBLE_PIPELINING: "true"
     ANSIBLE_COLLECTIONS_PATH: ${MOLECULE_PROJECT_DIRECTORY}/../../../collections:~/.ansible/collections
     ANSIBLE_VAULT_PASSWORD_FILE: ${MOLECULE_SCENARIO_DIRECTORY}/../base/inventory/dummy-vault-pass
     ANSIBLE_VAULT_IDENTITY_LIST: "lint@${MOLECULE_SCENARIO_DIRECTORY}/../base/inventory/dummy-vault-pass"

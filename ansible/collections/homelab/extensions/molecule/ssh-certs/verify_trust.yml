@@ -203,687 +203,693 @@
       delegate_to: localhost
       become: false
 
-    # ---------------------------------------------------- converged state
-    - name: Find every file that sets a certificate directive
-      ansible.builtin.command:
-        argv: [grep, -rliE, '^[[:space:]]*(TrustedUserCAKeys|AuthorizedPrincipalsFile|RevokedKeys|HostCertificate)[[:space:]]',
-               /etc/ssh/sshd_config, /etc/ssh/sshd_config.d/]
-      register: t_directive_files
-      changed_when: false
-      failed_when: t_directive_files.rc not in [0, 1]
-
-    - name: Read the drop-in
-      ansible.builtin.slurp:
-        src: "{{ t_dropin }}"
-      register: t_dropin_content
-
-    - name: Stat the drop-in
-      ansible.builtin.stat:
-        path: "{{ t_dropin }}"
-      register: t_dropin_stat
-
-    - name: Test_cert_dropin_single_file - one root-owned drop-in holds every certificate directive (FR-58)
-      vars:
-        t_text: "{{ t_dropin_content.content | b64decode }}"
-      ansible.builtin.assert:
-        that:
-          - t_directive_files.stdout_lines == [t_dropin]
-          - t_dropin_stat.stat.pw_name == 'root'
-          - t_dropin_stat.stat.mode == '0644'
-          - t_text is search('(?m)^TrustedUserCAKeys ' ~ t_ca_file ~ '$')
-          - t_text is search('(?m)^AuthorizedPrincipalsFile ' ~ t_principals_dir ~ '/%u$')
-          - t_text is search('(?m)^RevokedKeys ' ~ t_krl ~ '$')
-          - t_text is not search('(?mi)^\s*Match\s')
-        fail_msg: "{{ t_directive_files.stdout_lines }} / {{ t_text }}"
-
-    - name: Look for security_ssh_extra_directives in the role
-      ansible.builtin.command:
-        argv: [grep, -rn, security_ssh_extra_directives, "{{ t_role_src }}/tasks", "{{ t_role_src }}/defaults",
-               "{{ t_role_src }}/vars", "{{ t_role_src }}/templates", "{{ t_role_src }}/handlers"]
-      register: t_extra_directives
-      changed_when: false
-      failed_when: t_extra_directives.rc not in [0, 1]
-      delegate_to: localhost
-      become: false
-
-    - name: Test_cert_dropin_single_file - never routed through security_ssh_extra_directives
-      ansible.builtin.assert:
-        that: t_extra_directives.rc == 1
-        fail_msg: "{{ t_extra_directives.stdout }}"
-
-    - name: Read the effective sshd configuration
-      ansible.builtin.command: /usr/sbin/sshd -T
-      register: t_sshd_t
-      changed_when: false
-
-    - name: Test_sshd_T_uses_dropin_values - sshd -T shows the drop-in's values (FR-59)
-      ansible.builtin.assert:
-        that:
-          - t_sshd_t.stdout is search('(?m)^(?i:trustedusercakeys) ' ~ t_ca_file ~ '$')
-          - t_sshd_t.stdout is search('(?m)^(?i:authorizedprincipalsfile) ' ~ t_principals_dir ~ '/%u$')
-          - t_sshd_t.stdout is search('(?m)^(?i:revokedkeys) ' ~ t_krl ~ '$')
-        fail_msg: "{{ t_sshd_t.stdout_lines | select('search', '(?i)^(trustedusercakeys|authorizedprincipalsfile|revokedkeys|hostcertificate) ') | list }}"
-
-    - name: Read the principals file
-      ansible.builtin.slurp:
-        src: "{{ t_principals_dir }}/{{ t_account }}"
-      register: t_principals
-
-    - name: Principals carry the host's source lists, owner with the Mac's /32 (FR-21, FR-22, BR-11)
-      vars:
-        t_text: "{{ t_principals.content | b64decode }}"
-      ansible.builtin.assert:
-        that:
-          - t_text is search('(?m)^from="10\.10\.0\.0/16,10\.243\.99\.9/32" owner$')
-          - t_text is search('(?m)^from="62\.238\.112\.178,10\.243\.25\.185,172\.29\.30\.0/24" semaphore$')
-          - t_text.splitlines() | reject('match', '^#') | list | length == 2
-        fail_msg: "{{ t_text }}"
-
-    - name: Log in with each test certificate from its source
-      ansible.builtin.command: >-
-        {{ t_ssh }} -b {{ item.src }} -i {{ t_dir }}/client
-        -o CertificateFile={{ t_dir }}/cert-{{ item.cert }}.pub {{ t_account }}@{{ item.src }} id -un
-      register: t_logins
-      changed_when: false
-      failed_when: false
-      loop:
-        - { test: "test_standby_ca_cert_accepted", cert: owner, src: 10.10.254.10, ok: true }
-        - { test: "test_unmapped_principal_refused (root)", cert: root, src: 10.10.254.11, ok: false }
-        - { test: "test_unmapped_principal_refused (account name)", cert: account, src: 10.10.254.12, ok: false }
-        - { test: "test_semaphore_principal_source_restricted (Semaphore row)", cert: semaphore, src: 172.29.30.77, ok: true }
-        - { test: "test_semaphore_principal_source_restricted (owner row)", cert: semaphore, src: 10.10.254.13, ok: false }
-        - { test: "test_semaphore_principal_source_restricted (owner cert, Semaphore row)", cert: owner, src: 172.29.30.78, ok: false }
-        - { test: "owner from the Mac's /32", cert: owner, src: 10.243.99.9, ok: true }
-        - { test: "owner from the Mac's neighbour (no /16)", cert: owner, src: 10.243.99.10, ok: false }
-        - { test: "owner from an address in no list", cert: owner, src: 10.20.0.5, ok: false }
-        - { test: "test_krl_revokes_serial_id_and_ca (serial 4242)", cert: serial4242, src: 10.10.254.14, ok: false }
-        - { test: "test_krl_revokes_serial_id_and_ca (serial 4243, control)", cert: serial4243, src: 10.10.254.10, ok: true }
-        - { test: "test_krl_revokes_serial_id_and_ca (key ID)", cert: revokedid, src: 10.10.254.15, ok: false }
-        - { test: "test_krl_revokes_serial_id_and_ca (trusted but revoked CA)", cert: retired, src: 10.10.254.16, ok: false }
-      loop_control:
-        label: "{{ item.test }}"
-
-    - name: Check each login outcome
-      ansible.builtin.assert:
-        that: >-
-          (item.rc == 0 and item.stdout == t_account) if item.item.ok
-          else (item.rc == 255 and item.stderr is search('Permission denied'))
-        fail_msg: "{{ item.item.test }}: rc={{ item.rc }} {{ item.stdout }} {{ item.stderr }}"
-        quiet: true
-      loop: "{{ t_logins.results }}"
-      loop_control:
-        label: "{{ item.item.test }}"
-
-    - name: Ask the KRL about the revoked and the control certificates
-      ansible.builtin.command: "ssh-keygen -Q -f {{ t_krl }} {{ t_dir }}/cert-{{ item }}.pub"
-      register: t_krl_query
-      changed_when: false
-      failed_when: false
-      loop: [serial4242, revokedid, retired, serial4243, owner]
-
-    - name: Test_krl_revokes_serial_id_and_ca - the KRL, not a trust gap, refuses them (FR-23)
-      ansible.builtin.assert:
-        that:
-          - t_krl_query.results | map(attribute='rc') | list == [1, 1, 1, 0, 0]
-        fail_msg: "{{ t_krl_query.results | map(attribute='stdout') | list }}"
-
-    - name: Log in with the static key while trust is on
-      ansible.builtin.command: "{{ t_ssh }} -b 10.10.254.10 -i {{ t_dir }}/static {{ t_account }}@10.10.254.10 id -un"
-      register: t_static_login
-      changed_when: false
-      failed_when: false
-
-    - name: Static keys keep working alongside certificates
-      ansible.builtin.assert:
-        that: t_static_login.rc == 0 and t_static_login.stdout == t_account
-        fail_msg: "rc={{ t_static_login.rc }} {{ t_static_login.stderr }}"
-
-    # ------------------------------------- KRL rebuilt only on input change
-    - name: Snapshot before an unchanged re-run
-      ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
-      register: t_snap_a
-      changed_when: false
-
-    - name: Re-run the role with the converged inputs
-      ansible.builtin.command:
-        argv: "{{ t_run + ['-e', t_base_vars | to_json] }}"
-      register: t_run_same
-      changed_when: false
-      failed_when: false
-      delegate_to: localhost
-      become: false
-
-    - name: Snapshot after the unchanged re-run
-      ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
-      register: t_snap_b
-      changed_when: false
-
-    - name: KRL not rebuilt and nothing changed when no input changed
-      ansible.builtin.assert:
-        that:
-          - t_run_same.rc == 0
-          - t_run_same.stdout is search('changed=0\s')
-          - t_snap_b.stdout == t_snap_a.stdout
-        fail_msg: "rc={{ t_run_same.rc }} {{ t_run_same.stdout_lines[-12:] }} {{ t_snap_a.stdout_lines }} {{ t_snap_b.stdout_lines }}"
-
-    - name: Re-run the role with serial 4243 added to the revocation list
-      ansible.builtin.command:
-        argv: "{{ t_run + ['-e', t_base_vars | combine({'ssh_certificates_revoked': t_base_vars.ssh_certificates_revoked + ['serial: 4243']}) | to_json] }}"
-      register: t_run_add
-      changed_when: false
-      failed_when: false
-      delegate_to: localhost
-      become: false
-
-    - name: Snapshot after the revocation list changed
-      ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
-      register: t_snap_c
-      changed_when: false
-
-    - name: Log in with the newly revoked serial 4243
-      ansible.builtin.command: >-
-        {{ t_ssh }} -b 10.10.254.17 -i {{ t_dir }}/client
-        -o CertificateFile={{ t_dir }}/cert-serial4243.pub {{ t_account }}@10.10.254.17 id -un
-      register: t_login_4243
-      changed_when: false
-      failed_when: false
-
-    - name: KRL rebuilt on input change and effective without a reload
-      vars:
-        t_krl_lines: "{{ [t_snap_a, t_snap_c] | map(attribute='stdout_lines') | map('select', 'search', 'ssh_revoked_keys\\.(krl|spec)$') | list }}"
-        t_other_lines: "{{ [t_snap_a, t_snap_c] | map(attribute='stdout_lines') | map('reject', 'search', 'ssh_revoked_keys\\.(krl|spec)$') | list }}"
-      ansible.builtin.assert:
-        that:
-          - t_run_add.rc == 0
-          - t_krl_lines[0] | length == 2
-          - t_krl_lines[0][0] != t_krl_lines[1][0]
-          - t_krl_lines[0][1] != t_krl_lines[1][1]
-          - t_other_lines[0] == t_other_lines[1]
-          - t_login_4243.rc == 255 and t_login_4243.stderr is search('Permission denied')
-        fail_msg: "rc={{ t_run_add.rc }} {{ t_run_add.stdout_lines[-12:] }} {{ t_snap_a.stdout_lines }} {{ t_snap_c.stdout_lines }} {{ t_login_4243 }}"
-
-    - name: Restore the converged revocation list
-      ansible.builtin.command:
-        argv: "{{ t_run + ['-e', t_base_vars | to_json] }}"
-      register: t_run_restore
-      changed_when: false
-      delegate_to: localhost
-      become: false
-
-    # ------------------------------------------------- failure paths, trust on
-    - name: Snapshot before a run whose KRL cannot be built
-      ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
-      register: t_snap_d
-      changed_when: false
-
-    # The other principals directory changes the drop-in, so an unchanged drop-in shows
-    # the run stopped before writing it (FR-24).
-    - name: Re-run the role with a changed drop-in and an entry ssh-keygen cannot read
-      ansible.builtin.command:
-        argv: >-
-          {{ t_run + ['-e', t_base_vars | combine({'ssh_certificates_principals_dir': t_alt_principals_dir,
-          'ssh_certificates_revoked': t_base_vars.ssh_certificates_revoked + [t_invalid_key]}) | to_json] }}
-      register: t_run_badkrl
-      changed_when: false
-      failed_when: false
-      delegate_to: localhost
-      become: false
-
-    - name: Snapshot after the failed KRL build
-      ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
-      register: t_snap_e
-      changed_when: false
-
-    - name: Test_krl_invalid_stops_before_dropin - the run fails, drop-in, KRL and sshd unchanged (FR-24)
-      ansible.builtin.assert:
-        that:
-          - t_run_badkrl.rc != 0
-          - (t_run_badkrl.stdout ~ t_run_badkrl.stderr) is search('revocation list')
-          - t_snap_e.stdout == t_snap_d.stdout
-        fail_msg: >-
-          rc={{ t_run_badkrl.rc }} {{ t_run_badkrl.stderr }} {{ t_run_badkrl.stdout_lines[-25:] }}
-          {{ t_snap_d.stdout_lines }} {{ t_snap_e.stdout_lines }}
-
-    - name: Break the full sshd configuration with another drop-in
-      ansible.builtin.copy:
-        dest: /etc/ssh/sshd_config.d/99-t07-broken.conf
-        content: "NoSuchKeyword yes\n"
-        owner: root
-        group: root
-        mode: "0644"
-
-    - name: Snapshot before a run whose drop-in fails the full sshd -t
-      ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
-      register: t_snap_f
-      changed_when: false
-
-    - name: Re-run the role with a changed drop-in
-      ansible.builtin.command:
-        argv: "{{ t_run + ['-e', t_base_vars | combine({'ssh_certificates_principals_dir': t_alt_principals_dir}) | to_json] }}"
-      register: t_run_broken
-      changed_when: false
-      failed_when: false
-      delegate_to: localhost
-      become: false
-
-    - name: Snapshot after the rejected drop-in
-      ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
-      register: t_snap_g
-      changed_when: false
-
-    - name: List the drop-in directory
-      ansible.builtin.find:
-        paths: /etc/ssh/sshd_config.d
-        hidden: true
-      register: t_dropin_dir
-
-    - name: Test_invalid_dropin_restored - previous drop-in back, no reload, no leftovers (FR-25)
-      ansible.builtin.assert:
-        that:
-          - t_run_broken.rc != 0
-          - (t_run_broken.stdout ~ t_run_broken.stderr) is search('restored')
-          - t_snap_g.stdout == t_snap_f.stdout
-          - t_dropin_dir.files | map(attribute='path') | sort == [t_dropin, '/etc/ssh/sshd_config.d/99-t07-broken.conf']
-        fail_msg: >-
-          rc={{ t_run_broken.rc }} {{ t_run_broken.stderr }} {{ t_run_broken.stdout_lines[-25:] }}
-          {{ t_snap_f.stdout_lines }} {{ t_snap_g.stdout_lines }}
-
-    - name: Remove the breaking drop-in and the other principals directory
-      ansible.builtin.file:
-        path: "{{ item }}"
-        state: absent
-      loop:
-        - /etc/ssh/sshd_config.d/99-t07-broken.conf
-        - "{{ t_alt_principals_dir }}"
-
-    - name: Set TrustedUserCAKeys early in sshd_config (first value wins)
-      ansible.builtin.lineinfile:
-        path: /etc/ssh/sshd_config
-        line: TrustedUserCAKeys /etc/ssh/t07_other_ca_keys.pub
-        insertbefore: BOF
-
-    - name: Snapshot before a run whose drop-in is shadowed
-      ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
-      register: t_snap_h
-      changed_when: false
-
-    - name: Re-run the role with the drop-in shadowed
-      ansible.builtin.command:
-        argv: "{{ t_run + ['-e', t_base_vars | to_json] }}"
-      register: t_run_shadow
-      changed_when: false
-      failed_when: false
-      delegate_to: localhost
-      become: false
-
-    - name: Snapshot after the shadowed run
-      ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
-      register: t_snap_i
-      changed_when: false
-
-    - name: Remove the early TrustedUserCAKeys
-      ansible.builtin.lineinfile:
-        path: /etc/ssh/sshd_config
-        line: TrustedUserCAKeys /etc/ssh/t07_other_ca_keys.pub
-        state: absent
-
-    - name: Test_sshd_T_uses_dropin_values - a value set earlier fails the run (FR-59)
-      ansible.builtin.assert:
-        that:
-          - t_run_shadow.rc != 0
-          - (t_run_shadow.stdout ~ t_run_shadow.stderr) is search('sshd -T does not show')
-          - t_snap_i.stdout == t_snap_h.stdout
-        fail_msg: "rc={{ t_run_shadow.rc }} {{ t_run_shadow.stderr }} {{ t_run_shadow.stdout_lines[-25:] }}"
-
-    # ------------------------------------------------------- host certificate
-    - name: Install a host certificate for the host's Ed25519 key
-      ansible.builtin.copy:
-        src: "{{ t_dir }}/hostkey-cert.pub"
-        dest: "{{ t_host_cert }}"
-        remote_src: true
-        owner: root
-        group: root
-        mode: "0644"
-
-    - name: Re-run the role with a host certificate present
-      ansible.builtin.command:
-        argv: "{{ t_run + ['-e', t_base_vars | to_json] }}"
-      register: t_run_hostcert
-      changed_when: false
-      failed_when: false
-      delegate_to: localhost
-      become: false
-
-    - name: Read the effective sshd configuration with the host certificate
-      ansible.builtin.command: /usr/sbin/sshd -T
-      register: t_sshd_t_host
-      changed_when: false
-
-    - name: Read the drop-in with the host certificate
-      ansible.builtin.slurp:
-        src: "{{ t_dropin }}"
-      register: t_dropin_host
-
-    - name: Test_sshd_T_uses_dropin_values - HostCertificate in the drop-in and in sshd -T (FR-58, FR-59)
-      ansible.builtin.assert:
-        that:
-          - t_run_hostcert.rc == 0
-          - (t_dropin_host.content | b64decode) is search('(?m)^HostCertificate ' ~ t_host_cert ~ '$')
-          - t_sshd_t_host.stdout is search('(?m)^(?i:hostcertificate) ' ~ t_host_cert ~ '$')
-        fail_msg: "rc={{ t_run_hostcert.rc }} {{ t_run_hostcert.stderr }} {{ t_run_hostcert.stdout_lines[-25:] }}"
-
-    - name: Replace the host certificate with a user certificate
-      ansible.builtin.copy:
-        src: "{{ t_dir }}/cert-owner.pub"
-        dest: "{{ t_host_cert }}"
-        remote_src: true
-        owner: root
-        group: root
-        mode: "0644"
-
-    - name: Snapshot before a run with a wrong host certificate
-      ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
-      register: t_snap_j
-      changed_when: false
-
-    - name: Re-run the role with a wrong host certificate
-      ansible.builtin.command:
-        argv: "{{ t_run + ['-e', t_base_vars | to_json] }}"
-      register: t_run_badhost
-      changed_when: false
-      failed_when: false
-      delegate_to: localhost
-      become: false
-
-    - name: Snapshot after the wrong host certificate
-      ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
-      register: t_snap_k
-      changed_when: false
-
-    - name: A wrong host certificate fails the run before any change
-      ansible.builtin.assert:
-        that:
-          - t_run_badhost.rc != 0
-          - (t_run_badhost.stdout ~ t_run_badhost.stderr) is search('host certificate')
-          - t_snap_k.stdout == t_snap_j.stdout
-        fail_msg: "rc={{ t_run_badhost.rc }} {{ t_run_badhost.stderr }} {{ t_run_badhost.stdout_lines[-25:] }}"
-
-    - name: Remove the test host certificate
-      ansible.builtin.file:
-        path: "{{ t_host_cert }}"
-        state: absent
-
-    - name: Re-run the role without a host certificate
-      ansible.builtin.command:
-        argv: "{{ t_run + ['-e', t_base_vars | to_json] }}"
-      register: t_run_nohost
-      changed_when: false
-      delegate_to: localhost
-      become: false
-
-    # --------------------------------------------------------------- rollback
-    - name: Snapshot before the rollback
-      ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
-      register: t_snap_l
-      changed_when: false
-
-    - name: Re-run the role with certificate trust disabled
-      ansible.builtin.command:
-        argv: "{{ t_run + ['-e', t_base_vars | combine({'ssh_certificates_enabled': false}) | to_json] }}"
-      register: t_run_disable
-      changed_when: false
-      failed_when: false
-      delegate_to: localhost
-      become: false
-
-    - name: Snapshot after the rollback
-      ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
-      register: t_snap_m
-      changed_when: false
-
-    - name: Read the reload log after the rollback
-      ansible.builtin.slurp:
-        src: "{{ t_reloads }}"
-      register: t_reload_log
-
-    - name: Read the effective sshd configuration after the rollback
-      ansible.builtin.command: /usr/sbin/sshd -T
-      register: t_sshd_t_off
-      changed_when: false
-
-    - name: Log in with the owner certificate after the rollback
-      ansible.builtin.command: >-
-        {{ t_ssh }} -b 10.10.254.18 -i {{ t_dir }}/client
-        -o CertificateFile={{ t_dir }}/cert-owner.pub {{ t_account }}@10.10.254.18 id -un
-      register: t_login_off
-      changed_when: false
-      failed_when: false
-
-    - name: Log in with the static key after the rollback
-      ansible.builtin.command: "{{ t_ssh }} -b 10.10.254.10 -i {{ t_dir }}/static {{ t_account }}@10.10.254.10 id -un"
-      register: t_static_off
-      changed_when: false
-      failed_when: false
-
-    - name: Test_trust_disable_rolls_back - drop-in gone and sshd reloaded before the files go (FR-35)
-      vars:
-        t_reload_lines: "{{ (t_reload_log.content | b64decode).splitlines() }}"
-        t_before: "{{ (t_snap_l.stdout_lines[-1].split())[1] | int }}"
-        t_after: "{{ (t_snap_m.stdout_lines[-1].split())[1] | int }}"
-      ansible.builtin.assert:
-        that:
-          - t_run_disable.rc == 0
-          - t_after | int == t_before | int + 1
-          # Ordering: at the reload the drop-in was already gone and every file sshd may
-          # still have read was still there.
-          - t_reload_lines[-1] == 'dropin=absent ca=present principals=present krl=present'
-          - t_snap_m.stdout_lines[:-1] | reject('match', '^absent ') | list | length == 0
-          - t_sshd_t_off.stdout is search('(?m)^(?i:trustedusercakeys) none$')
-          - t_sshd_t_off.stdout is not search('(?mi)^revokedkeys ')
-          - t_sshd_t_off.stdout is search('(?m)^(?i:authorizedprincipalsfile) none$')
-          - t_login_off.rc == 255 and t_login_off.stderr is search('Permission denied')
-          - t_static_off.rc == 0 and t_static_off.stdout == t_account
-        fail_msg: >-
-          rc={{ t_run_disable.rc }} {{ t_run_disable.stderr }} {{ t_run_disable.stdout_lines[-25:] }} reloads={{ t_reload_lines }}
-          {{ t_snap_m.stdout_lines }} static={{ t_static_off.rc }} {{ t_static_off.stderr }}
-
-    - name: Re-run the role disabled again
-      ansible.builtin.command:
-        argv: "{{ t_run + ['-e', t_base_vars | combine({'ssh_certificates_enabled': false}) | to_json] }}"
-      register: t_run_disable_again
-      changed_when: false
-      failed_when: false
-      delegate_to: localhost
-      become: false
-
-    - name: Snapshot after the second disabled run
-      ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
-      register: t_snap_n
-      changed_when: false
-
-    - name: Test_trust_disable_rolls_back - a second disabled run changes nothing and does not reload
-      ansible.builtin.assert:
-        that:
-          - t_run_disable_again.rc == 0
-          - t_run_disable_again.stdout is search('changed=0\s')
-          - t_snap_n.stdout == t_snap_m.stdout
-        fail_msg: "rc={{ t_run_disable_again.rc }} {{ t_run_disable_again.stdout_lines[-12:] }}"
-
-    # ------------------------------------------- fresh host (trust never applied)
-    - name: Run the role enabled with --check --diff on the rolled-back host
-      ansible.builtin.command:
-        argv: "{{ t_run + ['--check', '--diff', '-e', t_base_vars | to_json] }}"
-      register: t_run_check
-      changed_when: false
-      failed_when: false
-      delegate_to: localhost
-      become: false
-
-    - name: Snapshot after the check run
-      ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
-      register: t_snap_o
-      changed_when: false
-
-    - name: Check mode (--check --diff) works on a fresh host, shows the drop-in and changes nothing
-      ansible.builtin.assert:
-        that:
-          - t_run_check.rc == 0
-          - t_run_check.stdout is search('\+TrustedUserCAKeys ' ~ t_ca_file)
-          - t_run_check.stdout is search('\+RevokedKeys ' ~ t_krl)
-          - t_snap_o.stdout == t_snap_m.stdout
-        fail_msg: "rc={{ t_run_check.rc }} {{ t_run_check.stdout_lines[-40:] }} {{ t_snap_o.stdout_lines }}"
-
-    # L1 cases below: the standby CA key stands in for a break-glass key, the scenario's
-    # active user CA key for ssh_ca_user_ca_key_active.
-    - name: Read the SHA256 fingerprints of the active and standby user CA keys
-      ansible.builtin.shell:
-        cmd: |
-          set -euo pipefail
-          ssh-keygen -l -E sha256 -f /var/lib/molecule-step-ca/certs/ssh_user_ca_key.pub | cut -d' ' -f2
-          ssh-keygen -l -E sha256 -f {{ t_dir }}/standby_ca.pub | cut -d' ' -f2
-        executable: /bin/bash
-      register: t_protected_fps
-      changed_when: false
-
-    - name: Run the role enabled with an input missing or malformed
-      ansible.builtin.command:
-        argv: "{{ t_run + ['-e', t_base_vars | combine(item.vars) | to_json] }}"
-      vars:
-        # Active (scenario CA) and standby user CA keys, for the L1 cases.
-        t_k0: "{{ t_base_vars.ssh_certificates_user_ca_keys[0] }}"
-        t_k1: "{{ t_base_vars.ssh_certificates_user_ca_keys[1] }}"
-      register: t_run_preflight
-      changed_when: false
-      failed_when: false
-      delegate_to: localhost
-      become: false
-      loop:
-        - { case: owner source list empty, vars: { ssh_certificates_owner_sources: [] }, expect: empty or malformed }
-        - { case: Semaphore source list empty, vars: { ssh_certificates_semaphore_sources: [] }, expect: empty or malformed }
-        - { case: source not an address, vars: { ssh_certificates_owner_sources: ["10.10.0.0/16,0.0.0.0/0"] }, expect: empty or malformed }
-        - { case: source matches everything, vars: { ssh_certificates_semaphore_sources: [0.0.0.0/0] }, expect: empty or malformed }
-        - { case: CA key list empty, vars: { ssh_certificates_user_ca_keys: [] }, expect: empty or malformed }
-        - { case: CA key not a public key line, vars: { ssh_certificates_user_ca_keys: [not a key] }, expect: empty or malformed }
-        - { case: CA key that ssh-keygen cannot read, vars: { ssh_certificates_user_ca_keys: ["{{ t_invalid_key }}"] }, expect: ssh-keygen read 0 of the 1 }
-        - { case: host certificate path empty, vars: { ssh_certificates_host_certificate_file: "" }, expect: empty or malformed }
-        - { case: revocation entry malformed, vars: { ssh_certificates_revoked: [bogus entry] }, expect: empty or malformed }
-        # L1: the break-glass key and the active user CA key are never revoked, in any form.
-        # Flow mappings: a block key would read as a second definition of the contract var (FR-48).
-        - case: break-glass key revoked as a key line
-          expect: must never be revoked
-          vars: {ssh_authorized_keys_break_glass_key: "{{ t_k1 }}",
-                 ssh_certificates_revoked: ["serial: 4242", "{{ t_k1.split()[:2] | join(' ') }} other-comment"]}
-        - case: break-glass key revoked by SHA256 fingerprint
-          expect: must never be revoked
-          vars: {ssh_authorized_keys_break_glass_key: "{{ t_k1 }}", ssh_certificates_revoked: ["sha256: {{ t_protected_fps.stdout_lines[1] }}"]}
-        - case: active user CA key revoked as a key line
-          expect: must never be revoked
-          vars: {ssh_ca_user_ca_key_active: "{{ t_k0 }}", ssh_certificates_revoked: ["{{ t_k0 }}"]}
-        - case: active user CA key revoked as a key line with the key prefix
-          expect: must never be revoked
-          vars: {ssh_ca_user_ca_key_active: "{{ t_k0 }}", ssh_certificates_revoked: ["key: {{ t_k0 }}"]}
-        - case: active user CA key revoked by SHA256 fingerprint without its prefix
-          expect: must never be revoked
-          vars: {ssh_ca_user_ca_key_active: "{{ t_k0 }}",
-                 ssh_certificates_revoked: ["sha256:{{ t_protected_fps.stdout_lines[0] | regex_replace('^SHA256:', '') }}"]}
-      loop_control:
-        label: "{{ item.case }}"
-
-    - name: Snapshot after the refused runs
-      ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
-      register: t_snap_p
-      changed_when: false
-
-    - name: Trust enabled with a missing or malformed input fails before any change
-      ansible.builtin.assert:
-        that:
-          - t_run_preflight.results | map(attribute='rc') | select('equalto', 0) | list | length == 0
-          - t_snap_p.stdout == t_snap_m.stdout
-        fail_msg: >-
-          {{ t_run_preflight.results | selectattr('rc', 'equalto', 0) | map(attribute='item.case') | list }}
-          {{ t_snap_p.stdout_lines }}
-
-    - name: Each refused run stopped at its own check
-      ansible.builtin.assert:
-        that: (item.stdout ~ ' ' ~ item.stderr) is search(item.item.expect)
-        fail_msg: "{{ item.item.case }}: {{ item.stderr }} {{ item.stdout_lines[-15:] }}"
-        quiet: true
-      loop: "{{ t_run_preflight.results }}"
-      loop_control:
-        label: "{{ item.item.case }}"
-
-    - name: Run the role enabled on the fresh host with an entry ssh-keygen cannot read
-      ansible.builtin.command:
-        argv: >-
-          {{ t_run + ['-e', t_base_vars | combine({'ssh_certificates_revoked':
-          t_base_vars.ssh_certificates_revoked + [t_invalid_key]}) | to_json] }}
-      register: t_run_fresh_badkrl
-      changed_when: false
-      failed_when: false
-      delegate_to: localhost
-      become: false
-
-    - name: Look for the drop-in after the failed KRL build
-      ansible.builtin.stat:
-        path: "{{ t_dropin }}"
-      register: t_dropin_fresh
-
-    - name: Read the effective sshd configuration after the failed KRL build
-      ansible.builtin.command: /usr/sbin/sshd -T
-      register: t_sshd_t_fresh
-      changed_when: false
-
-    - name: Test_revokedkeys_only_with_valid_krl - no valid KRL, no RevokedKeys (FR-60)
-      ansible.builtin.assert:
-        that:
-          - t_run_fresh_badkrl.rc != 0
-          - not t_dropin_fresh.stat.exists
-          - t_sshd_t_fresh.stdout is not search('(?mi)^revokedkeys ')
-        fail_msg: "rc={{ t_run_fresh_badkrl.rc }} {{ t_run_fresh_badkrl.stderr }} {{ t_run_fresh_badkrl.stdout_lines[-25:] }}"
-
-    - name: Re-enable trust with the converged inputs
-      ansible.builtin.command:
-        argv: "{{ t_run + ['-e', t_base_vars | to_json] }}"
-      register: t_run_reenable
-      changed_when: false
-      delegate_to: localhost
-      become: false
-
-    - name: Corrupt the installed KRL
-      ansible.builtin.copy:
-        dest: "{{ t_krl }}"
-        content: "not a KRL\n"
-        owner: root
-        group: root
-        mode: "0644"
-
-    - name: Re-run the role with the KRL input unchanged
-      ansible.builtin.command:
-        argv: "{{ t_run + ['-e', t_base_vars | to_json] }}"
-      register: t_run_heal
-      changed_when: false
-      failed_when: false
-      delegate_to: localhost
-      become: false
-
-    - name: Ask the rebuilt KRL about a key
-      ansible.builtin.command: "ssh-keygen -Q -f {{ t_krl }} {{ t_dir }}/cert-retired.pub"
-      register: t_krl_healed
-      changed_when: false
-      failed_when: false
-
-    - name: Read the drop-in after the rebuild
-      ansible.builtin.slurp:
-        src: "{{ t_dropin }}"
-      register: t_dropin_healed
-
-    - name: Test_revokedkeys_only_with_valid_krl - an invalid installed KRL is rebuilt before RevokedKeys is kept
-      ansible.builtin.assert:
-        that:
-          - t_run_heal.rc == 0
-          - t_krl_healed.rc == 1
-          - (t_dropin_healed.content | b64decode) is search('(?m)^RevokedKeys ' ~ t_krl ~ '$')
-        fail_msg: "rc={{ t_run_heal.rc }} {{ t_run_heal.stderr }} {{ t_run_heal.stdout_lines[-25:] }} krl={{ t_krl_healed.rc }} {{ t_krl_healed.stderr }}"
+    - name: Trust on - drop-in, KRL, failure paths, host certificate
+      when: lookup('ansible.builtin.env', 'SSH_CERTS_PART') in ['', 'trust']
+      block:
+        # ---------------------------------------------------- converged state
+        - name: Find every file that sets a certificate directive
+          ansible.builtin.command:
+            argv: [grep, -rliE, '^[[:space:]]*(TrustedUserCAKeys|AuthorizedPrincipalsFile|RevokedKeys|HostCertificate)[[:space:]]',
+                   /etc/ssh/sshd_config, /etc/ssh/sshd_config.d/]
+          register: t_directive_files
+          changed_when: false
+          failed_when: t_directive_files.rc not in [0, 1]
+
+        - name: Read the drop-in
+          ansible.builtin.slurp:
+            src: "{{ t_dropin }}"
+          register: t_dropin_content
+
+        - name: Stat the drop-in
+          ansible.builtin.stat:
+            path: "{{ t_dropin }}"
+          register: t_dropin_stat
+
+        - name: Test_cert_dropin_single_file - one root-owned drop-in holds every certificate directive (FR-58)
+          vars:
+            t_text: "{{ t_dropin_content.content | b64decode }}"
+          ansible.builtin.assert:
+            that:
+              - t_directive_files.stdout_lines == [t_dropin]
+              - t_dropin_stat.stat.pw_name == 'root'
+              - t_dropin_stat.stat.mode == '0644'
+              - t_text is search('(?m)^TrustedUserCAKeys ' ~ t_ca_file ~ '$')
+              - t_text is search('(?m)^AuthorizedPrincipalsFile ' ~ t_principals_dir ~ '/%u$')
+              - t_text is search('(?m)^RevokedKeys ' ~ t_krl ~ '$')
+              - t_text is not search('(?mi)^\s*Match\s')
+            fail_msg: "{{ t_directive_files.stdout_lines }} / {{ t_text }}"
+
+        - name: Look for security_ssh_extra_directives in the role
+          ansible.builtin.command:
+            argv: [grep, -rn, security_ssh_extra_directives, "{{ t_role_src }}/tasks", "{{ t_role_src }}/defaults",
+                   "{{ t_role_src }}/vars", "{{ t_role_src }}/templates", "{{ t_role_src }}/handlers"]
+          register: t_extra_directives
+          changed_when: false
+          failed_when: t_extra_directives.rc not in [0, 1]
+          delegate_to: localhost
+          become: false
+
+        - name: Test_cert_dropin_single_file - never routed through security_ssh_extra_directives
+          ansible.builtin.assert:
+            that: t_extra_directives.rc == 1
+            fail_msg: "{{ t_extra_directives.stdout }}"
+
+        - name: Read the effective sshd configuration
+          ansible.builtin.command: /usr/sbin/sshd -T
+          register: t_sshd_t
+          changed_when: false
+
+        - name: Test_sshd_T_uses_dropin_values - sshd -T shows the drop-in's values (FR-59)
+          ansible.builtin.assert:
+            that:
+              - t_sshd_t.stdout is search('(?m)^(?i:trustedusercakeys) ' ~ t_ca_file ~ '$')
+              - t_sshd_t.stdout is search('(?m)^(?i:authorizedprincipalsfile) ' ~ t_principals_dir ~ '/%u$')
+              - t_sshd_t.stdout is search('(?m)^(?i:revokedkeys) ' ~ t_krl ~ '$')
+            fail_msg: "{{ t_sshd_t.stdout_lines | select('search', '(?i)^(trustedusercakeys|authorizedprincipalsfile|revokedkeys|hostcertificate) ') | list }}"
+
+        - name: Read the principals file
+          ansible.builtin.slurp:
+            src: "{{ t_principals_dir }}/{{ t_account }}"
+          register: t_principals
+
+        - name: Principals carry the host's source lists, owner with the Mac's /32 (FR-21, FR-22, BR-11)
+          vars:
+            t_text: "{{ t_principals.content | b64decode }}"
+          ansible.builtin.assert:
+            that:
+              - t_text is search('(?m)^from="10\.10\.0\.0/16,10\.243\.99\.9/32" owner$')
+              - t_text is search('(?m)^from="62\.238\.112\.178,10\.243\.25\.185,172\.29\.30\.0/24" semaphore$')
+              - t_text.splitlines() | reject('match', '^#') | list | length == 2
+            fail_msg: "{{ t_text }}"
+
+        - name: Log in with each test certificate from its source
+          ansible.builtin.command: >-
+            {{ t_ssh }} -b {{ item.src }} -i {{ t_dir }}/client
+            -o CertificateFile={{ t_dir }}/cert-{{ item.cert }}.pub {{ t_account }}@{{ item.src }} id -un
+          register: t_logins
+          changed_when: false
+          failed_when: false
+          loop:
+            - { test: "test_standby_ca_cert_accepted", cert: owner, src: 10.10.254.10, ok: true }
+            - { test: "test_unmapped_principal_refused (root)", cert: root, src: 10.10.254.11, ok: false }
+            - { test: "test_unmapped_principal_refused (account name)", cert: account, src: 10.10.254.12, ok: false }
+            - { test: "test_semaphore_principal_source_restricted (Semaphore row)", cert: semaphore, src: 172.29.30.77, ok: true }
+            - { test: "test_semaphore_principal_source_restricted (owner row)", cert: semaphore, src: 10.10.254.13, ok: false }
+            - { test: "test_semaphore_principal_source_restricted (owner cert, Semaphore row)", cert: owner, src: 172.29.30.78, ok: false }
+            - { test: "owner from the Mac's /32", cert: owner, src: 10.243.99.9, ok: true }
+            - { test: "owner from the Mac's neighbour (no /16)", cert: owner, src: 10.243.99.10, ok: false }
+            - { test: "owner from an address in no list", cert: owner, src: 10.20.0.5, ok: false }
+            - { test: "test_krl_revokes_serial_id_and_ca (serial 4242)", cert: serial4242, src: 10.10.254.14, ok: false }
+            - { test: "test_krl_revokes_serial_id_and_ca (serial 4243, control)", cert: serial4243, src: 10.10.254.10, ok: true }
+            - { test: "test_krl_revokes_serial_id_and_ca (key ID)", cert: revokedid, src: 10.10.254.15, ok: false }
+            - { test: "test_krl_revokes_serial_id_and_ca (trusted but revoked CA)", cert: retired, src: 10.10.254.16, ok: false }
+          loop_control:
+            label: "{{ item.test }}"
+
+        - name: Check each login outcome
+          ansible.builtin.assert:
+            that: >-
+              (item.rc == 0 and item.stdout == t_account) if item.item.ok
+              else (item.rc == 255 and item.stderr is search('Permission denied'))
+            fail_msg: "{{ item.item.test }}: rc={{ item.rc }} {{ item.stdout }} {{ item.stderr }}"
+            quiet: true
+          loop: "{{ t_logins.results }}"
+          loop_control:
+            label: "{{ item.item.test }}"
+
+        - name: Ask the KRL about the revoked and the control certificates
+          ansible.builtin.command: "ssh-keygen -Q -f {{ t_krl }} {{ t_dir }}/cert-{{ item }}.pub"
+          register: t_krl_query
+          changed_when: false
+          failed_when: false
+          loop: [serial4242, revokedid, retired, serial4243, owner]
+
+        - name: Test_krl_revokes_serial_id_and_ca - the KRL, not a trust gap, refuses them (FR-23)
+          ansible.builtin.assert:
+            that:
+              - t_krl_query.results | map(attribute='rc') | list == [1, 1, 1, 0, 0]
+            fail_msg: "{{ t_krl_query.results | map(attribute='stdout') | list }}"
+
+        - name: Log in with the static key while trust is on
+          ansible.builtin.command: "{{ t_ssh }} -b 10.10.254.10 -i {{ t_dir }}/static {{ t_account }}@10.10.254.10 id -un"
+          register: t_static_login
+          changed_when: false
+          failed_when: false
+
+        - name: Static keys keep working alongside certificates
+          ansible.builtin.assert:
+            that: t_static_login.rc == 0 and t_static_login.stdout == t_account
+            fail_msg: "rc={{ t_static_login.rc }} {{ t_static_login.stderr }}"
+
+        # ------------------------------------- KRL rebuilt only on input change
+        - name: Snapshot before an unchanged re-run
+          ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
+          register: t_snap_a
+          changed_when: false
+
+        - name: Re-run the role with the converged inputs
+          ansible.builtin.command:
+            argv: "{{ t_run + ['-e', t_base_vars | to_json] }}"
+          register: t_run_same
+          changed_when: false
+          failed_when: false
+          delegate_to: localhost
+          become: false
+
+        - name: Snapshot after the unchanged re-run
+          ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
+          register: t_snap_b
+          changed_when: false
+
+        - name: KRL not rebuilt and nothing changed when no input changed
+          ansible.builtin.assert:
+            that:
+              - t_run_same.rc == 0
+              - t_run_same.stdout is search('changed=0\s')
+              - t_snap_b.stdout == t_snap_a.stdout
+            fail_msg: "rc={{ t_run_same.rc }} {{ t_run_same.stdout_lines[-12:] }} {{ t_snap_a.stdout_lines }} {{ t_snap_b.stdout_lines }}"
+
+        - name: Re-run the role with serial 4243 added to the revocation list
+          ansible.builtin.command:
+            argv: "{{ t_run + ['-e', t_base_vars | combine({'ssh_certificates_revoked': t_base_vars.ssh_certificates_revoked + ['serial: 4243']}) | to_json] }}"
+          register: t_run_add
+          changed_when: false
+          failed_when: false
+          delegate_to: localhost
+          become: false
+
+        - name: Snapshot after the revocation list changed
+          ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
+          register: t_snap_c
+          changed_when: false
+
+        - name: Log in with the newly revoked serial 4243
+          ansible.builtin.command: >-
+            {{ t_ssh }} -b 10.10.254.17 -i {{ t_dir }}/client
+            -o CertificateFile={{ t_dir }}/cert-serial4243.pub {{ t_account }}@10.10.254.17 id -un
+          register: t_login_4243
+          changed_when: false
+          failed_when: false
+
+        - name: KRL rebuilt on input change and effective without a reload
+          vars:
+            t_krl_lines: "{{ [t_snap_a, t_snap_c] | map(attribute='stdout_lines') | map('select', 'search', 'ssh_revoked_keys\\.(krl|spec)$') | list }}"
+            t_other_lines: "{{ [t_snap_a, t_snap_c] | map(attribute='stdout_lines') | map('reject', 'search', 'ssh_revoked_keys\\.(krl|spec)$') | list }}"
+          ansible.builtin.assert:
+            that:
+              - t_run_add.rc == 0
+              - t_krl_lines[0] | length == 2
+              - t_krl_lines[0][0] != t_krl_lines[1][0]
+              - t_krl_lines[0][1] != t_krl_lines[1][1]
+              - t_other_lines[0] == t_other_lines[1]
+              - t_login_4243.rc == 255 and t_login_4243.stderr is search('Permission denied')
+            fail_msg: "rc={{ t_run_add.rc }} {{ t_run_add.stdout_lines[-12:] }} {{ t_snap_a.stdout_lines }} {{ t_snap_c.stdout_lines }} {{ t_login_4243 }}"
+
+        - name: Restore the converged revocation list
+          ansible.builtin.command:
+            argv: "{{ t_run + ['-e', t_base_vars | to_json] }}"
+          register: t_run_restore
+          changed_when: false
+          delegate_to: localhost
+          become: false
+
+        # ------------------------------------------------- failure paths, trust on
+        - name: Snapshot before a run whose KRL cannot be built
+          ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
+          register: t_snap_d
+          changed_when: false
+
+        # The other principals directory changes the drop-in, so an unchanged drop-in shows
+        # the run stopped before writing it (FR-24).
+        - name: Re-run the role with a changed drop-in and an entry ssh-keygen cannot read
+          ansible.builtin.command:
+            argv: >-
+              {{ t_run + ['-e', t_base_vars | combine({'ssh_certificates_principals_dir': t_alt_principals_dir,
+              'ssh_certificates_revoked': t_base_vars.ssh_certificates_revoked + [t_invalid_key]}) | to_json] }}
+          register: t_run_badkrl
+          changed_when: false
+          failed_when: false
+          delegate_to: localhost
+          become: false
+
+        - name: Snapshot after the failed KRL build
+          ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
+          register: t_snap_e
+          changed_when: false
+
+        - name: Test_krl_invalid_stops_before_dropin - the run fails, drop-in, KRL and sshd unchanged (FR-24)
+          ansible.builtin.assert:
+            that:
+              - t_run_badkrl.rc != 0
+              - (t_run_badkrl.stdout ~ t_run_badkrl.stderr) is search('revocation list')
+              - t_snap_e.stdout == t_snap_d.stdout
+            fail_msg: >-
+              rc={{ t_run_badkrl.rc }} {{ t_run_badkrl.stderr }} {{ t_run_badkrl.stdout_lines[-25:] }}
+              {{ t_snap_d.stdout_lines }} {{ t_snap_e.stdout_lines }}
+
+        - name: Break the full sshd configuration with another drop-in
+          ansible.builtin.copy:
+            dest: /etc/ssh/sshd_config.d/99-t07-broken.conf
+            content: "NoSuchKeyword yes\n"
+            owner: root
+            group: root
+            mode: "0644"
+
+        - name: Snapshot before a run whose drop-in fails the full sshd -t
+          ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
+          register: t_snap_f
+          changed_when: false
+
+        - name: Re-run the role with a changed drop-in
+          ansible.builtin.command:
+            argv: "{{ t_run + ['-e', t_base_vars | combine({'ssh_certificates_principals_dir': t_alt_principals_dir}) | to_json] }}"
+          register: t_run_broken
+          changed_when: false
+          failed_when: false
+          delegate_to: localhost
+          become: false
+
+        - name: Snapshot after the rejected drop-in
+          ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
+          register: t_snap_g
+          changed_when: false
+
+        - name: List the drop-in directory
+          ansible.builtin.find:
+            paths: /etc/ssh/sshd_config.d
+            hidden: true
+          register: t_dropin_dir
+
+        - name: Test_invalid_dropin_restored - previous drop-in back, no reload, no leftovers (FR-25)
+          ansible.builtin.assert:
+            that:
+              - t_run_broken.rc != 0
+              - (t_run_broken.stdout ~ t_run_broken.stderr) is search('restored')
+              - t_snap_g.stdout == t_snap_f.stdout
+              - t_dropin_dir.files | map(attribute='path') | sort == [t_dropin, '/etc/ssh/sshd_config.d/99-t07-broken.conf']
+            fail_msg: >-
+              rc={{ t_run_broken.rc }} {{ t_run_broken.stderr }} {{ t_run_broken.stdout_lines[-25:] }}
+              {{ t_snap_f.stdout_lines }} {{ t_snap_g.stdout_lines }}
+
+        - name: Remove the breaking drop-in and the other principals directory
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - /etc/ssh/sshd_config.d/99-t07-broken.conf
+            - "{{ t_alt_principals_dir }}"
+
+        - name: Set TrustedUserCAKeys early in sshd_config (first value wins)
+          ansible.builtin.lineinfile:
+            path: /etc/ssh/sshd_config
+            line: TrustedUserCAKeys /etc/ssh/t07_other_ca_keys.pub
+            insertbefore: BOF
+
+        - name: Snapshot before a run whose drop-in is shadowed
+          ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
+          register: t_snap_h
+          changed_when: false
+
+        - name: Re-run the role with the drop-in shadowed
+          ansible.builtin.command:
+            argv: "{{ t_run + ['-e', t_base_vars | to_json] }}"
+          register: t_run_shadow
+          changed_when: false
+          failed_when: false
+          delegate_to: localhost
+          become: false
+
+        - name: Snapshot after the shadowed run
+          ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
+          register: t_snap_i
+          changed_when: false
+
+        - name: Remove the early TrustedUserCAKeys
+          ansible.builtin.lineinfile:
+            path: /etc/ssh/sshd_config
+            line: TrustedUserCAKeys /etc/ssh/t07_other_ca_keys.pub
+            state: absent
+
+        - name: Test_sshd_T_uses_dropin_values - a value set earlier fails the run (FR-59)
+          ansible.builtin.assert:
+            that:
+              - t_run_shadow.rc != 0
+              - (t_run_shadow.stdout ~ t_run_shadow.stderr) is search('sshd -T does not show')
+              - t_snap_i.stdout == t_snap_h.stdout
+            fail_msg: "rc={{ t_run_shadow.rc }} {{ t_run_shadow.stderr }} {{ t_run_shadow.stdout_lines[-25:] }}"
+
+        # ------------------------------------------------------- host certificate
+        - name: Install a host certificate for the host's Ed25519 key
+          ansible.builtin.copy:
+            src: "{{ t_dir }}/hostkey-cert.pub"
+            dest: "{{ t_host_cert }}"
+            remote_src: true
+            owner: root
+            group: root
+            mode: "0644"
+
+        - name: Re-run the role with a host certificate present
+          ansible.builtin.command:
+            argv: "{{ t_run + ['-e', t_base_vars | to_json] }}"
+          register: t_run_hostcert
+          changed_when: false
+          failed_when: false
+          delegate_to: localhost
+          become: false
+
+        - name: Read the effective sshd configuration with the host certificate
+          ansible.builtin.command: /usr/sbin/sshd -T
+          register: t_sshd_t_host
+          changed_when: false
+
+        - name: Read the drop-in with the host certificate
+          ansible.builtin.slurp:
+            src: "{{ t_dropin }}"
+          register: t_dropin_host
+
+        - name: Test_sshd_T_uses_dropin_values - HostCertificate in the drop-in and in sshd -T (FR-58, FR-59)
+          ansible.builtin.assert:
+            that:
+              - t_run_hostcert.rc == 0
+              - (t_dropin_host.content | b64decode) is search('(?m)^HostCertificate ' ~ t_host_cert ~ '$')
+              - t_sshd_t_host.stdout is search('(?m)^(?i:hostcertificate) ' ~ t_host_cert ~ '$')
+            fail_msg: "rc={{ t_run_hostcert.rc }} {{ t_run_hostcert.stderr }} {{ t_run_hostcert.stdout_lines[-25:] }}"
+
+        - name: Replace the host certificate with a user certificate
+          ansible.builtin.copy:
+            src: "{{ t_dir }}/cert-owner.pub"
+            dest: "{{ t_host_cert }}"
+            remote_src: true
+            owner: root
+            group: root
+            mode: "0644"
+
+        - name: Snapshot before a run with a wrong host certificate
+          ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
+          register: t_snap_j
+          changed_when: false
+
+        - name: Re-run the role with a wrong host certificate
+          ansible.builtin.command:
+            argv: "{{ t_run + ['-e', t_base_vars | to_json] }}"
+          register: t_run_badhost
+          changed_when: false
+          failed_when: false
+          delegate_to: localhost
+          become: false
+
+        - name: Snapshot after the wrong host certificate
+          ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
+          register: t_snap_k
+          changed_when: false
+
+        - name: A wrong host certificate fails the run before any change
+          ansible.builtin.assert:
+            that:
+              - t_run_badhost.rc != 0
+              - (t_run_badhost.stdout ~ t_run_badhost.stderr) is search('host certificate')
+              - t_snap_k.stdout == t_snap_j.stdout
+            fail_msg: "rc={{ t_run_badhost.rc }} {{ t_run_badhost.stderr }} {{ t_run_badhost.stdout_lines[-25:] }}"
+
+        - name: Remove the test host certificate
+          ansible.builtin.file:
+            path: "{{ t_host_cert }}"
+            state: absent
+
+        - name: Re-run the role without a host certificate
+          ansible.builtin.command:
+            argv: "{{ t_run + ['-e', t_base_vars | to_json] }}"
+          register: t_run_nohost
+          changed_when: false
+          delegate_to: localhost
+          become: false
+
+    - name: Rollback, fresh host and KRL repair
+      when: lookup('ansible.builtin.env', 'SSH_CERTS_PART') in ['', 'rollback']
+      block:
+        # --------------------------------------------------------------- rollback
+        - name: Snapshot before the rollback
+          ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
+          register: t_snap_l
+          changed_when: false
+
+        - name: Re-run the role with certificate trust disabled
+          ansible.builtin.command:
+            argv: "{{ t_run + ['-e', t_base_vars | combine({'ssh_certificates_enabled': false}) | to_json] }}"
+          register: t_run_disable
+          changed_when: false
+          failed_when: false
+          delegate_to: localhost
+          become: false
+
+        - name: Snapshot after the rollback
+          ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
+          register: t_snap_m
+          changed_when: false
+
+        - name: Read the reload log after the rollback
+          ansible.builtin.slurp:
+            src: "{{ t_reloads }}"
+          register: t_reload_log
+
+        - name: Read the effective sshd configuration after the rollback
+          ansible.builtin.command: /usr/sbin/sshd -T
+          register: t_sshd_t_off
+          changed_when: false
+
+        - name: Log in with the owner certificate after the rollback
+          ansible.builtin.command: >-
+            {{ t_ssh }} -b 10.10.254.18 -i {{ t_dir }}/client
+            -o CertificateFile={{ t_dir }}/cert-owner.pub {{ t_account }}@10.10.254.18 id -un
+          register: t_login_off
+          changed_when: false
+          failed_when: false
+
+        - name: Log in with the static key after the rollback
+          ansible.builtin.command: "{{ t_ssh }} -b 10.10.254.10 -i {{ t_dir }}/static {{ t_account }}@10.10.254.10 id -un"
+          register: t_static_off
+          changed_when: false
+          failed_when: false
+
+        - name: Test_trust_disable_rolls_back - drop-in gone and sshd reloaded before the files go (FR-35)
+          vars:
+            t_reload_lines: "{{ (t_reload_log.content | b64decode).splitlines() }}"
+            t_before: "{{ (t_snap_l.stdout_lines[-1].split())[1] | int }}"
+            t_after: "{{ (t_snap_m.stdout_lines[-1].split())[1] | int }}"
+          ansible.builtin.assert:
+            that:
+              - t_run_disable.rc == 0
+              - t_after | int == t_before | int + 1
+              # Ordering: at the reload the drop-in was already gone and every file sshd may
+              # still have read was still there.
+              - t_reload_lines[-1] == 'dropin=absent ca=present principals=present krl=present'
+              - t_snap_m.stdout_lines[:-1] | reject('match', '^absent ') | list | length == 0
+              - t_sshd_t_off.stdout is search('(?m)^(?i:trustedusercakeys) none$')
+              - t_sshd_t_off.stdout is not search('(?mi)^revokedkeys ')
+              - t_sshd_t_off.stdout is search('(?m)^(?i:authorizedprincipalsfile) none$')
+              - t_login_off.rc == 255 and t_login_off.stderr is search('Permission denied')
+              - t_static_off.rc == 0 and t_static_off.stdout == t_account
+            fail_msg: >-
+              rc={{ t_run_disable.rc }} {{ t_run_disable.stderr }} {{ t_run_disable.stdout_lines[-25:] }} reloads={{ t_reload_lines }}
+              {{ t_snap_m.stdout_lines }} static={{ t_static_off.rc }} {{ t_static_off.stderr }}
+
+        - name: Re-run the role disabled again
+          ansible.builtin.command:
+            argv: "{{ t_run + ['-e', t_base_vars | combine({'ssh_certificates_enabled': false}) | to_json] }}"
+          register: t_run_disable_again
+          changed_when: false
+          failed_when: false
+          delegate_to: localhost
+          become: false
+
+        - name: Snapshot after the second disabled run
+          ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
+          register: t_snap_n
+          changed_when: false
+
+        - name: Test_trust_disable_rolls_back - a second disabled run changes nothing and does not reload
+          ansible.builtin.assert:
+            that:
+              - t_run_disable_again.rc == 0
+              - t_run_disable_again.stdout is search('changed=0\s')
+              - t_snap_n.stdout == t_snap_m.stdout
+            fail_msg: "rc={{ t_run_disable_again.rc }} {{ t_run_disable_again.stdout_lines[-12:] }}"
+
+        # ------------------------------------------- fresh host (trust never applied)
+        - name: Run the role enabled with --check --diff on the rolled-back host
+          ansible.builtin.command:
+            argv: "{{ t_run + ['--check', '--diff', '-e', t_base_vars | to_json] }}"
+          register: t_run_check
+          changed_when: false
+          failed_when: false
+          delegate_to: localhost
+          become: false
+
+        - name: Snapshot after the check run
+          ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
+          register: t_snap_o
+          changed_when: false
+
+        - name: Check mode (--check --diff) works on a fresh host, shows the drop-in and changes nothing
+          ansible.builtin.assert:
+            that:
+              - t_run_check.rc == 0
+              - t_run_check.stdout is search('\+TrustedUserCAKeys ' ~ t_ca_file)
+              - t_run_check.stdout is search('\+RevokedKeys ' ~ t_krl)
+              - t_snap_o.stdout == t_snap_m.stdout
+            fail_msg: "rc={{ t_run_check.rc }} {{ t_run_check.stdout_lines[-40:] }} {{ t_snap_o.stdout_lines }}"
+
+        # L1 cases below: the standby CA key stands in for a break-glass key, the scenario's
+        # active user CA key for ssh_ca_user_ca_key_active.
+        - name: Read the SHA256 fingerprints of the active and standby user CA keys
+          ansible.builtin.shell:
+            cmd: |
+              set -euo pipefail
+              ssh-keygen -l -E sha256 -f /var/lib/molecule-step-ca/certs/ssh_user_ca_key.pub | cut -d' ' -f2
+              ssh-keygen -l -E sha256 -f {{ t_dir }}/standby_ca.pub | cut -d' ' -f2
+            executable: /bin/bash
+          register: t_protected_fps
+          changed_when: false
+
+        - name: Run the role enabled with an input missing or malformed
+          ansible.builtin.command:
+            argv: "{{ t_run + ['-e', t_base_vars | combine(item.vars) | to_json] }}"
+          vars:
+            # Active (scenario CA) and standby user CA keys, for the L1 cases.
+            t_k0: "{{ t_base_vars.ssh_certificates_user_ca_keys[0] }}"
+            t_k1: "{{ t_base_vars.ssh_certificates_user_ca_keys[1] }}"
+          register: t_run_preflight
+          changed_when: false
+          failed_when: false
+          delegate_to: localhost
+          become: false
+          loop:
+            - { case: owner source list empty, vars: { ssh_certificates_owner_sources: [] }, expect: empty or malformed }
+            - { case: Semaphore source list empty, vars: { ssh_certificates_semaphore_sources: [] }, expect: empty or malformed }
+            - { case: source not an address, vars: { ssh_certificates_owner_sources: ["10.10.0.0/16,0.0.0.0/0"] }, expect: empty or malformed }
+            - { case: source matches everything, vars: { ssh_certificates_semaphore_sources: [0.0.0.0/0] }, expect: empty or malformed }
+            - { case: CA key list empty, vars: { ssh_certificates_user_ca_keys: [] }, expect: empty or malformed }
+            - { case: CA key not a public key line, vars: { ssh_certificates_user_ca_keys: [not a key] }, expect: empty or malformed }
+            - { case: CA key that ssh-keygen cannot read, vars: { ssh_certificates_user_ca_keys: ["{{ t_invalid_key }}"] }, expect: ssh-keygen read 0 of the 1 }
+            - { case: host certificate path empty, vars: { ssh_certificates_host_certificate_file: "" }, expect: empty or malformed }
+            - { case: revocation entry malformed, vars: { ssh_certificates_revoked: [bogus entry] }, expect: empty or malformed }
+            # L1: the break-glass key and the active user CA key are never revoked, in any form.
+            # Flow mappings: a block key would read as a second definition of the contract var (FR-48).
+            - case: break-glass key revoked as a key line
+              expect: must never be revoked
+              vars: {ssh_authorized_keys_break_glass_key: "{{ t_k1 }}",
+                     ssh_certificates_revoked: ["serial: 4242", "{{ t_k1.split()[:2] | join(' ') }} other-comment"]}
+            - case: break-glass key revoked by SHA256 fingerprint
+              expect: must never be revoked
+              vars: {ssh_authorized_keys_break_glass_key: "{{ t_k1 }}", ssh_certificates_revoked: ["sha256: {{ t_protected_fps.stdout_lines[1] }}"]}
+            - case: active user CA key revoked as a key line
+              expect: must never be revoked
+              vars: {ssh_ca_user_ca_key_active: "{{ t_k0 }}", ssh_certificates_revoked: ["{{ t_k0 }}"]}
+            - case: active user CA key revoked as a key line with the key prefix
+              expect: must never be revoked
+              vars: {ssh_ca_user_ca_key_active: "{{ t_k0 }}", ssh_certificates_revoked: ["key: {{ t_k0 }}"]}
+            - case: active user CA key revoked by SHA256 fingerprint without its prefix
+              expect: must never be revoked
+              vars: {ssh_ca_user_ca_key_active: "{{ t_k0 }}",
+                     ssh_certificates_revoked: ["sha256:{{ t_protected_fps.stdout_lines[0] | regex_replace('^SHA256:', '') }}"]}
+          loop_control:
+            label: "{{ item.case }}"
+
+        - name: Snapshot after the refused runs
+          ansible.builtin.command: /usr/local/sbin/ssh-certs-trust-snapshot
+          register: t_snap_p
+          changed_when: false
+
+        - name: Trust enabled with a missing or malformed input fails before any change
+          ansible.builtin.assert:
+            that:
+              - t_run_preflight.results | map(attribute='rc') | select('equalto', 0) | list | length == 0
+              - t_snap_p.stdout == t_snap_m.stdout
+            fail_msg: >-
+              {{ t_run_preflight.results | selectattr('rc', 'equalto', 0) | map(attribute='item.case') | list }}
+              {{ t_snap_p.stdout_lines }}
+
+        - name: Each refused run stopped at its own check
+          ansible.builtin.assert:
+            that: (item.stdout ~ ' ' ~ item.stderr) is search(item.item.expect)
+            fail_msg: "{{ item.item.case }}: {{ item.stderr }} {{ item.stdout_lines[-15:] }}"
+            quiet: true
+          loop: "{{ t_run_preflight.results }}"
+          loop_control:
+            label: "{{ item.item.case }}"
+
+        - name: Run the role enabled on the fresh host with an entry ssh-keygen cannot read
+          ansible.builtin.command:
+            argv: >-
+              {{ t_run + ['-e', t_base_vars | combine({'ssh_certificates_revoked':
+              t_base_vars.ssh_certificates_revoked + [t_invalid_key]}) | to_json] }}
+          register: t_run_fresh_badkrl
+          changed_when: false
+          failed_when: false
+          delegate_to: localhost
+          become: false
+
+        - name: Look for the drop-in after the failed KRL build
+          ansible.builtin.stat:
+            path: "{{ t_dropin }}"
+          register: t_dropin_fresh
+
+        - name: Read the effective sshd configuration after the failed KRL build
+          ansible.builtin.command: /usr/sbin/sshd -T
+          register: t_sshd_t_fresh
+          changed_when: false
+
+        - name: Test_revokedkeys_only_with_valid_krl - no valid KRL, no RevokedKeys (FR-60)
+          ansible.builtin.assert:
+            that:
+              - t_run_fresh_badkrl.rc != 0
+              - not t_dropin_fresh.stat.exists
+              - t_sshd_t_fresh.stdout is not search('(?mi)^revokedkeys ')
+            fail_msg: "rc={{ t_run_fresh_badkrl.rc }} {{ t_run_fresh_badkrl.stderr }} {{ t_run_fresh_badkrl.stdout_lines[-25:] }}"
+
+        - name: Re-enable trust with the converged inputs
+          ansible.builtin.command:
+            argv: "{{ t_run + ['-e', t_base_vars | to_json] }}"
+          register: t_run_reenable
+          changed_when: false
+          delegate_to: localhost
+          become: false
+
+        - name: Corrupt the installed KRL
+          ansible.builtin.copy:
+            dest: "{{ t_krl }}"
+            content: "not a KRL\n"
+            owner: root
+            group: root
+            mode: "0644"
+
+        - name: Re-run the role with the KRL input unchanged
+          ansible.builtin.command:
+            argv: "{{ t_run + ['-e', t_base_vars | to_json] }}"
+          register: t_run_heal
+          changed_when: false
+          failed_when: false
+          delegate_to: localhost
+          become: false
+
+        - name: Ask the rebuilt KRL about a key
+          ansible.builtin.command: "ssh-keygen -Q -f {{ t_krl }} {{ t_dir }}/cert-retired.pub"
+          register: t_krl_healed
+          changed_when: false
+          failed_when: false
+
+        - name: Read the drop-in after the rebuild
+          ansible.builtin.slurp:
+            src: "{{ t_dropin }}"
+          register: t_dropin_healed
+
+        - name: Test_revokedkeys_only_with_valid_krl - an invalid installed KRL is rebuilt before RevokedKeys is kept
+          ansible.builtin.assert:
+            that:
+              - t_run_heal.rc == 0
+              - t_krl_healed.rc == 1
+              - (t_dropin_healed.content | b64decode) is search('(?m)^RevokedKeys ' ~ t_krl ~ '$')
+            fail_msg: "rc={{ t_run_heal.rc }} {{ t_run_heal.stderr }} {{ t_run_heal.stdout_lines[-25:] }} krl={{ t_krl_healed.rc }} {{ t_krl_healed.stderr }}"
 
     # ----------------------------------------------------------------- cleanup
     - name: Remove the static test key

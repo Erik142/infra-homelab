@@ -349,7 +349,12 @@ class Scripts(unittest.TestCase):
     def test_ci_matrix_has_ssh_certs_and_builds_its_image(self):
         ci = yaml.safe_load((REPO / ".github" / "workflows" / "ci.yml").read_text())
         job = ci["jobs"]["molecule"]
-        self.assertIn("ssh-certs", job["strategy"]["matrix"]["scenario"])
+        # Every part verify.yml knows has its own leg: a missing one would never run in CI.
+        legs = {e["part"] for e in job["strategy"]["matrix"]["include"] if e["scenario"] == "ssh-certs"}
+        verify = MOLECULE / "ssh-certs"
+        text_parts = (verify / "verify.yml").read_text() + (verify / "verify_trust.yml").read_text()
+        parts = set(re.findall(r"'([a-z0-9]+)'", " ".join(re.findall(r"SSH_CERTS_PART'\) in \[(.*)\]", text_parts))))
+        self.assertEqual(legs, parts)
         text = yaml.safe_dump(job["steps"])
         self.assertIn("homelab-molecule:ssh-certs", text)
         self.assertIn("molecule/ssh-certs/build", text)

@@ -124,7 +124,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [base, playbook-nas, playbook-ops, playbook-ci, playbook-edge, ssh-certs]
+        scenario: [base, playbook-nas, playbook-ops, playbook-ci, playbook-edge]
+        # ssh-certs verifies one area per leg (molecule/ssh-certs/verify.yml), so no leg
+        # takes much longer than a playbook scenario.
+        include:
+          - {scenario: ssh-certs, part: ca}
+          - {scenario: ssh-certs, part: trust}
+          - {scenario: ssh-certs, part: rollback}
+          - {scenario: ssh-certs, part: hostcert}
+          - {scenario: ssh-certs, part: e2e}
     steps:
       - uses: actions/checkout@v7
 
@@ -178,6 +186,8 @@ jobs:
       # Renders the real non-secret group_vars, then runs the scenario. The same
       # script runs locally: scripts/molecule.sh <scenario>.
       - name: molecule test (${{ matrix.scenario }})
+        env:
+          SSH_CERTS_PART: ${{ matrix.part }}
         run: |
           set -o pipefail
           scripts/molecule.sh ${{ matrix.scenario }} 2>&1 | tee molecule-output.log
