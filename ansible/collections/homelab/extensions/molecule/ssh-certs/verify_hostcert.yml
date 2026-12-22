@@ -529,6 +529,12 @@
         fail_msg: "rc={{ h_renew_fail.rc }} {{ h_notified_before.stdout }} -> {{ h_notified_after.stdout }} {{ h_after_fail.stdout_lines }}"
 
     # ------------------------------------------------------------ revocation
+    # systemd refuses a unit's sixth start within 10 s (StartLimitBurst), and the cases
+    # above and below start it back to back. reset-failed clears the counter.
+    - name: Clear the renewal unit's start rate limit
+      ansible.builtin.command: systemctl reset-failed {{ h_unit }}.service  # noqa: command-instead-of-module (no module for reset-failed)
+      changed_when: false
+
     - name: Install a 9 d certificate and revoke it with its own SSHPOP certificate
       ansible.builtin.shell:
         cmd: |
