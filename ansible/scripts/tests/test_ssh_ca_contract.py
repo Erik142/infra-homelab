@@ -352,7 +352,7 @@ class Scripts(unittest.TestCase):
         # Every part verify.yml knows has its own leg: a missing one would never run in CI.
         legs = {e["part"] for e in job["strategy"]["matrix"]["include"] if e["scenario"] == "ssh-certs"}
         verify = MOLECULE / "ssh-certs"
-        text_parts = (verify / "verify.yml").read_text() + (verify / "verify_trust.yml").read_text()
+        text_parts = (verify / "verify.yml").read_text() + (verify / "verify_trust.yml").read_text() + (verify / "verify_e2e.yml").read_text()
         parts = set(re.findall(r"'([a-z0-9]+)'", " ".join(re.findall(r"SSH_CERTS_PART'\) in \[(.*)\]", text_parts))))
         self.assertEqual(legs, parts)
         text = yaml.safe_dump(job["steps"])
@@ -367,7 +367,12 @@ class Skeleton(unittest.TestCase):
         """NFR-05: the scenario's sequence runs idempotence after converge."""
         config = yaml.safe_load((MOLECULE / "ssh-certs" / "molecule.yml").read_text())
         sequence = config["scenario"]["test_sequence"]
-        self.assertIn("idempotence", sequence)
+        self.assertIn("${SSH_CERTS_SECOND_STEP:-idempotence}", sequence)
+        sequence = [s.replace("${SSH_CERTS_SECOND_STEP:-idempotence}", "idempotence") for s in sequence]
+        # CI skips it on all but one leg; that one leg must exist.
+        ci = yaml.safe_load((MOLECULE.parents[3].parent / ".github" / "workflows" / "ci.yml").read_text())
+        seconds = [e["second"] for e in ci["jobs"]["molecule"]["strategy"]["matrix"]["include"]]
+        self.assertEqual(seconds.count("idempotence"), 1)
         self.assertLess(sequence.index("converge"), sequence.index("idempotence"))
         self.assertLess(sequence.index("idempotence"), sequence.index("verify"))
 

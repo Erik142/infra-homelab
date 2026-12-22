@@ -68,6 +68,8 @@ scenario:
     - prepare
     - converge
     # test_second_converge_no_changes (NFR-05): the second converge must report 0 changed.
-    - idempotence
+    # CI runs it in the ca leg only: every leg converges the same, so once is enough. The
+    # other legs set SSH_CERTS_SECOND_STEP=syntax, a cheap stand-in.
+    - ${SSH_CERTS_SECOND_STEP:-idempotence}
     - verify
     - destroy

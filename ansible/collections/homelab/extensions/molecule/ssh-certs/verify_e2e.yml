@@ -289,665 +289,675 @@
         SSH_ASKPASS_REQUIRE: force
       changed_when: false
 
-    # ============================================ test_owner_cert_login (FR-21, 49)
-    - name: Read the owner certificate without source-address
-      ansible.builtin.command: "ssh-keygen -Lf {{ e2e_dir }}/nosrc-cert.pub"
-      register: e2e_nosrc_cert
-      changed_when: false
-
-    - name: Check the CA-issued certificate carries source-address and the other has none (FR-49)
-      ansible.builtin.assert:
-        that:
-          - e2e_owner_cert.stdout is search('source-address 10\.10\.0\.0/16,10\.243\.163\.88/32,10\.243\.99\.9/32')
-          - e2e_nosrc_cert.stdout is not search('source-address')
-          - e2e_nosrc_cert.stdout is search('Signing CA:\s+ED25519 ' ~ (e2e_user_fps.stdout_lines[0] | regex_escape))
-          - e2e_nosrc_cert.stdout is search('Principals:\s*\n\s*owner\s*\n')
-        fail_msg: "{{ e2e_owner_cert.stdout }} / {{ e2e_nosrc_cert.stdout }}"
-
-    - name: Note when the logins start
-      ansible.builtin.command: date +%s
-      register: e2e_login_start
-      changed_when: false
-
-    # Form A: the CA's own certificate (source-address = every host's owner row plus the
-    # Mac). Form B: no source-address, so only the principals' from= list guards it. This
-    # instance is nas: owner row 10.10.0.0/16 plus the Mac's /32. 10.243.163.88 is in the
-    # certificate's list (the ops, ci and edge row) but not in nas' row.
-    - name: Log in with an owner certificate from each source
-      ansible.builtin.command: >-
-        {{ e2e_ssh_base }} -b {{ item.src }} -i {{ e2e_dir }}/{{ 'owner' if item.form == 'A' else 'nosrc' }}
-        -o CertificateFile={{ e2e_dir }}/{{ 'owner' if item.form == 'A' else 'nosrc' }}-cert.pub
-        {{ e2e_account }}@{{ item.src }} id -un
-      register: e2e_logins
-      changed_when: false
-      failed_when: false
-      loop:
-        - {test: "CA certificate from the LAN", form: A, src: 10.10.250.21, ok: true}
-        - {test: "CA certificate from the Mac", form: A, src: 10.243.99.9, ok: true}
-        - {test: "CA certificate from another host's row", form: A, src: 10.243.163.88, ok: false, why: principals}
-        - {test: "CA certificate from an address in no list", form: A, src: 10.20.250.1, ok: false, why: cert}
-        - {test: "CA certificate from the Mac's neighbour", form: A, src: 10.243.99.200, ok: false, why: cert}
-        - {test: "CA certificate from a public address", form: A, src: 192.0.2.7, ok: false, why: cert}
-        - {test: "certificate without source-address from the LAN", form: B, src: 10.10.250.22, ok: true}
-        - {test: "certificate without source-address from the Mac", form: B, src: 10.243.99.9, ok: true}
-        - {test: "certificate without source-address from another host's row", form: B, src: 10.243.163.90, ok: false, why: principals}
-        - {test: "certificate without source-address from a public address", form: B, src: 192.0.2.8, ok: false, why: principals}
-        - {test: "certificate without source-address from the Mac's neighbour", form: B, src: 10.243.99.201, ok: false, why: principals}
-      loop_control:
-        label: "{{ item.test }} ({{ item.src }})"
-
-    - name: Test_owner_cert_login and test_owner_cert_refused_from_other_source - each outcome (FR-21)
-      ansible.builtin.assert:
-        that: >-
-          (item.rc == 0 and item.stdout == e2e_account) if item.item.ok
-          else (item.rc == 255 and item.stderr is search('Permission denied'))
-        fail_msg: "{{ item.item.test }}: rc={{ item.rc }} {{ item.stdout }} {{ item.stderr }}"
-        quiet: true
-      loop: "{{ e2e_logins.results }}"
-      loop_control:
-        label: "{{ item.item.test }} ({{ item.item.src }})"
-
-    - name: Read sshd's log of those logins
-      ansible.builtin.command: "journalctl -u sshd.service --since @{{ e2e_login_start.stdout }} -o cat --no-pager"
-      register: e2e_sshd_log
-      changed_when: false
-      retries: 10
-      delay: 1
-      until: >-
-        e2e_sshd_log.stdout | regex_findall('Authentication tried for') | length
-        >= e2e_logins.results | rejectattr('item.ok') | list | length
-
-    - name: Check sshd names the reason for each refusal and the certificate for each login
-      vars:
-        e2e_reason:
-          principals: >-
-            principals: Authentication tried for {{ e2e_account }} with correct key but not from a permitted host
-            \(host={{ item.item.src | regex_escape }}, ip=
-          cert: >-
-            cert: Authentication tried for {{ e2e_account }} with valid certificate but not from a permitted source
-            address \({{ item.item.src | regex_escape }}\)
-          accepted: 'Accepted publickey for {{ e2e_account }} from {{ item.item.src | regex_escape }} port \d+ ssh2: ED25519-CERT '
-      ansible.builtin.assert:
-        that: e2e_sshd_log.stdout is search(e2e_reason[item.item.why | default('accepted')])
-        fail_msg: "{{ item.item.test }}: {{ e2e_sshd_log.stdout_lines | select('search', item.item.src | regex_escape) | list }}"
-        quiet: true
-      loop: "{{ e2e_logins.results }}"
-      loop_control:
-        label: "{{ item.item.test }} ({{ item.item.src }})"
-
-    # ============================== test_host_cert_principals (FR-26, 37) and break-glass
-    - name: Install the lines of scripts/ssh-known-hosts.py as the client's known_hosts
-      ansible.builtin.include_tasks: files/e2e/known-hosts-lines.yml
-      vars:
-        kl_name: lines
-        kl_active: "{{ e2e_keys.host_active }}"
-        kl_standby: "{{ e2e_keys.host_standby }}"
-
-    - name: Read the generated lines
-      ansible.builtin.slurp:
-        src: "{{ e2e_dir }}/known_hosts-lines"
-      register: e2e_lines
-
-    - name: Check the client has only the generated @cert-authority lines (active, then standby)
-      vars:
-        e2e_all_names: >-
-          {{ e2e_hosts | map('extract', e2e_contract.ssh_ca_hosts) | map(attribute='connection_names') | flatten | unique | list }}
-        e2e_line_list: "{{ (e2e_lines.content | b64decode).splitlines() }}"
-      ansible.builtin.assert:
-        that:
-          - e2e_line_list | length == 2
-          - e2e_line_list | select('match', '^@cert-authority ') | list | length == 2
-          - e2e_line_list[0] is search(' ' ~ (e2e_keys.host_active.split()[1] | regex_escape) ~ ' ')
-          - e2e_line_list[1] is search(' ' ~ (e2e_keys.host_standby.split()[1] | regex_escape) ~ ' ')
-          - e2e_line_list[0].split()[1] == e2e_all_names | join(',')
-        fail_msg: "{{ e2e_lines.content | b64decode }}"
-
-    - name: Create each host's key
-      ansible.builtin.command:
-        argv: [ssh-keygen, -q, -t, ed25519, -N, "", -C, "hostkey-{{ item }}", -f, "{{ e2e_dir }}/hostkey-{{ item }}"]
-        creates: "{{ e2e_dir }}/hostkey-{{ item }}"
-      loop: "{{ e2e_hosts }}"
-
-    # The bootstrap provisioner accepts only names that all belong to one host's row (FR-56).
-    - name: Get each host's certificate from the CA with that host's connection names
-      vars:
-        e2e_names: >-
-          {{ e2e_contract.ssh_ca_hosts[item].connection_names + (e2e_contract.ssh_ca_hosts[item].connection_names_extra | default([], true)) }}
-      ansible.builtin.command:
-        argv: >-
-          {{ ['step', 'ssh', 'certificate', e2e_names[0], e2e_dir ~ '/hostkey-' ~ item ~ '.pub', '--host', '--sign',
-              '--not-after=1h', '--force', '--ca-url=https://127.0.0.1:9000']
-             + (e2e_names | map('regex_replace', '^', '--principal=') | list) + e2e_ca_host_args }}
-      loop: "{{ e2e_hosts }}"
-      changed_when: false
-
-    - name: Read the host certificates
-      ansible.builtin.command: "ssh-keygen -Lf {{ e2e_dir }}/hostkey-{{ item }}-cert.pub"
-      loop: "{{ e2e_hosts }}"
-      register: e2e_host_certs
-      changed_when: false
-
-    - name: Check each certificate is a host certificate of the active host CA with the host's names
-      vars:
-        e2e_names: >-
-          {{ e2e_contract.ssh_ca_hosts[item.item].connection_names + (e2e_contract.ssh_ca_hosts[item.item].connection_names_extra | default([], true)) }}
-        e2e_cert_principals: >-
-          {{ item.stdout | regex_findall('(?m)^[ ]{12,}(\S+)$') | sort }}
-      ansible.builtin.assert:
-        that:
-          - item.stdout is search('host certificate')
-          - e2e_cert_principals == e2e_names | sort
-        fail_msg: "{{ item.item }}: {{ item.stdout }}"
-        quiet: true
-      loop: "{{ e2e_host_certs.results }}"
-      loop_control:
-        label: "{{ item.item }}"
-
-    - name: Run the rehearsals that start test processes
+    - name: Owner logins and host certificate names
+      when: lookup('ansible.builtin.env', 'SSH_CERTS_PART') in ['', 'e2e']
       block:
-        - name: Start one test sshd per host with its certificate
-          ansible.builtin.include_tasks: files/e2e/host-sshd.yml
-          vars:
-            hs_name: "{{ item }}"
-            hs_port: "{{ e2e_host_ports[item] }}"
-            hs_key: "{{ e2e_dir }}/hostkey-{{ item }}"
-            hs_cert: "{{ e2e_dir }}/hostkey-{{ item }}-cert.pub"
-          loop: "{{ e2e_hosts }}"
-
-        - name: Test_host_cert_principals - every connection name of every host, as written (FR-26, FR-37)
-          ansible.builtin.include_tasks: files/e2e/host-verify.yml
-          vars:
-            hv_name: "{{ item.name }}"
-            hv_port: "{{ e2e_host_ports[item.host] }}"
-            hv_kh: "{{ e2e_dir }}/known_hosts-lines"
-            hv_expect: cert
-          loop: "{{ e2e_host_names }}"
-          loop_control:
-            label: "{{ item.host }}: {{ item.name }}"
-
-        - name: Test_host_cert_principals - a name outside the certificate's principals is refused
-          ansible.builtin.include_tasks: files/e2e/host-verify.yml
-          vars:
-            hv_name: "{{ item.name }}"
-            hv_port: "{{ e2e_host_ports.nas }}"
-            hv_kh: "{{ e2e_dir }}/known_hosts-lines"
-            hv_expect: refused
-            hv_reason: "{{ item.reason }}"
-          loop:
-            - {name: ops.de.wahlberger.dev, reason: 'Certificate invalid: name is not a listed principal'}
-            - {name: edge.de.int.wahlberger.dev., reason: 'Certificate invalid: name is not a listed principal'}
-            - {name: evil.example, reason: 'No ED25519 host key is known for evil.example'}
-          loop_control:
-            label: "{{ item.name }}"
-
-        # --------------- test_break_glass_known_hosts_verifies_expired_cert_host (FR-38)
-        # The CA refuses a validity in the past, so the expired certificates are signed
-        # with the active host CA key itself.
-        - name: Sign an expired host certificate for each host with the active host CA key
-          vars:
-            e2e_names: >-
-              {{ e2e_contract.ssh_ca_hosts[item].connection_names + (e2e_contract.ssh_ca_hosts[item].connection_names_extra | default([], true)) }}
-          ansible.builtin.shell:
-            cmd: |
-              set -eu
-              cp hostkey-{{ item }}.pub hostkey-{{ item }}-expired.pub
-              ssh-keygen -q -s {{ e2e_ceremony }}/vault-nas/ssh_host_ca_active.key -h -I expired-{{ item }} \
-                -n {{ e2e_names | join(',') }} -V -31d:-1d hostkey-{{ item }}-expired.pub
-            chdir: "{{ e2e_dir }}"
-          environment:
-            SSH_ASKPASS: "{{ e2e_dir }}/askpass-host"
-            SSH_ASKPASS_REQUIRE: force
-          loop: "{{ e2e_hosts }}"
+        # ============================================ test_owner_cert_login (FR-21, 49)
+        - name: Read the owner certificate without source-address
+          ansible.builtin.command: "ssh-keygen -Lf {{ e2e_dir }}/nosrc-cert.pub"
+          register: e2e_nosrc_cert
           changed_when: false
 
-        - name: Write the break-glass known_hosts (each host's plain public key, no CA)
-          vars:
-            e2e_names: >-
-              {{ e2e_contract.ssh_ca_hosts[item].connection_names + (e2e_contract.ssh_ca_hosts[item].connection_names_extra | default([], true)) }}
-          ansible.builtin.shell:
-            cmd: |
-              set -eu
-              printf '%s %s\n' '{{ e2e_names | join(',') }}' "$(cut -d' ' -f1,2 hostkey-{{ item }}.pub)" >> known_hosts-breakglass
-            chdir: "{{ e2e_dir }}"
-          loop: "{{ e2e_hosts }}"
-          changed_when: false
-
-        - name: Present the expired certificates instead
-          ansible.builtin.include_tasks: files/e2e/host-sshd.yml
-          vars:
-            hs_name: "{{ item }}"
-            hs_port: "{{ e2e_host_ports[item] }}"
-            hs_key: "{{ e2e_dir }}/hostkey-{{ item }}"
-            hs_cert: "{{ e2e_dir }}/hostkey-{{ item }}-expired-cert.pub"
-          loop: "{{ e2e_hosts }}"
-
-        - name: Test_break_glass_known_hosts_verifies_expired_cert_host - verified by the plain key (FR-38)
-          ansible.builtin.include_tasks: files/e2e/host-verify.yml
-          vars:
-            hv_name: "{{ item.name }}"
-            hv_port: "{{ e2e_host_ports[item.host] }}"
-            hv_kh: "{{ e2e_dir }}/known_hosts-breakglass"
-            hv_expect: key
-          loop: "{{ e2e_host_names }}"
-          loop_control:
-            label: "{{ item.host }}: {{ item.name }}"
-
-        - name: Test_break_glass_known_hosts_verifies_expired_cert_host - the @cert-authority lines refuse the expired certificate
-          ansible.builtin.include_tasks: files/e2e/host-verify.yml
-          vars:
-            hv_name: "{{ item.name }}"
-            hv_port: "{{ e2e_host_ports[item.host] }}"
-            hv_kh: "{{ e2e_dir }}/known_hosts-lines"
-            hv_expect: refused
-            hv_reason: 'Certificate invalid: expired'
-          loop: "{{ e2e_host_names }}"
-          loop_control:
-            label: "{{ item.host }}: {{ item.name }}"
-
-        - name: Stop the per-host test sshd instances
-          ansible.builtin.include_tasks: files/e2e/host-sshd-stop.yml
-          vars:
-            hs_name: "{{ item }}"
-          loop: "{{ e2e_hosts }}"
-
-        # ----------------------------------------- test_host_ca_rotation_drill (FR-61)
-        # nas' host key, certified by the old (active) host CA, and again by the CA after
-        # the standby host CA key became its signing key.
-        - name: Start a CA that signs host certificates with the standby host CA key
-          ansible.builtin.include_tasks: files/e2e/drill-ca-start.yml
-          vars:
-            dca_name: hostrot
-            dca_port: 9002
-            dca_host_standby: true
-
-        - name: Get nas' host certificate from the rotated CA
-          vars:
-            e2e_names: "{{ e2e_contract.ssh_ca_hosts.nas.connection_names }}"
-          ansible.builtin.shell:
-            executable: /bin/bash
-            cmd: |
-              set -euo pipefail
-              cp hostkey-nas.pub hostkey-nas-rotated.pub
-              step ssh certificate {{ e2e_names[0] }} hostkey-nas-rotated.pub --host --sign --not-after=1h --force \
-                --ca-url=https://127.0.0.1:9002 {{ e2e_names | map('regex_replace', '^', '--principal=') | join(' ') }} \
-                {{ e2e_ca_host_args | join(' ') }} >/dev/null
-              ssh-keygen -Lf hostkey-nas-rotated-cert.pub | sed -n 's/^ *Signing CA: [^ ]* //p' | cut -d' ' -f1
-              ssh-keygen -Lf hostkey-nas-cert.pub | sed -n 's/^ *Signing CA: [^ ]* //p' | cut -d' ' -f1
-              printf '%s\n' '{{ e2e_keys.host_active }}' > /run/e2e-host-active.pub
-              printf '%s\n' '{{ e2e_keys.host_standby }}' > /run/e2e-host-standby.pub
-              ssh-keygen -lf /run/e2e-host-standby.pub | cut -d' ' -f2
-              ssh-keygen -lf /run/e2e-host-active.pub | cut -d' ' -f2
-              rm -f /run/e2e-host-active.pub /run/e2e-host-standby.pub
-            chdir: "{{ e2e_dir }}"
-          register: e2e_rotated_host_cert
-          changed_when: false
-
-        - name: Check the new certificate is signed by the standby host CA key, the old one by the active
+        - name: Check the CA-issued certificate carries source-address and the other has none (FR-49)
           ansible.builtin.assert:
             that:
-              - e2e_rotated_host_cert.stdout_lines[0] == e2e_rotated_host_cert.stdout_lines[2]
-              - e2e_rotated_host_cert.stdout_lines[1] == e2e_rotated_host_cert.stdout_lines[3]
-              - e2e_rotated_host_cert.stdout_lines[0] != e2e_rotated_host_cert.stdout_lines[1]
-            fail_msg: "{{ e2e_rotated_host_cert.stdout_lines }}"
+              - e2e_owner_cert.stdout is search('source-address 10\.10\.0\.0/16,10\.243\.163\.88/32,10\.243\.99\.9/32')
+              - e2e_nosrc_cert.stdout is not search('source-address')
+              - e2e_nosrc_cert.stdout is search('Signing CA:\s+ED25519 ' ~ (e2e_user_fps.stdout_lines[0] | regex_escape))
+              - e2e_nosrc_cert.stdout is search('Principals:\s*\n\s*owner\s*\n')
+            fail_msg: "{{ e2e_owner_cert.stdout }} / {{ e2e_nosrc_cert.stdout }}"
 
-        - name: Start a test sshd with the old certificate and one with the new
-          ansible.builtin.include_tasks: files/e2e/host-sshd.yml
-          vars:
-            hs_name: "{{ item.name }}"
-            hs_port: "{{ item.port }}"
-            hs_key: "{{ e2e_dir }}/hostkey-nas"
-            hs_cert: "{{ e2e_dir }}/{{ item.cert }}"
-          loop:
-            - {name: hostrot-old, port: 2230, cert: hostkey-nas-cert.pub}
-            - {name: hostrot-new, port: 2231, cert: hostkey-nas-rotated-cert.pub}
-          loop_control:
-            label: "{{ item.name }}"
-
-        # Before the switch: both host CA keys are in the lines, so a host certificate
-        # from either is accepted (FR-40 for the host CA).
-        # After: the standby is active and a fresh standby follows; the old key is gone
-        # from the lines (the repo's lines and Semaphore's known_hosts, FR-61) and the Mac
-        # also carries the mandatory @revoked line.
-        - name: Create the next standby host CA key (public half only is needed)
-          ansible.builtin.command:
-            argv: [ssh-keygen, -q, -t, ed25519, -N, "", -C, next-standby, -f, "{{ e2e_dir }}/next_host_standby"]
-            creates: "{{ e2e_dir }}/next_host_standby"
-
-        - name: Read the next standby host CA public key
-          ansible.builtin.slurp:
-            src: "{{ e2e_dir }}/next_host_standby.pub"
-          register: e2e_next_standby
-
-        - name: Write the known_hosts files of the Mac and of Semaphore after the rotation
-          ansible.builtin.include_tasks: files/e2e/known-hosts-lines.yml
-          vars:
-            kl_name: rotated
-            kl_active: "{{ e2e_keys.host_standby }}"
-            kl_standby: "{{ (e2e_next_standby.content | b64decode) | trim }}"
-            kl_extra: ["@revoked * {{ e2e_keys.host_active.split()[:2] | join(' ') }}"]
-
-        - name: Write Semaphore's known_hosts after the rotation (the semaphore role's template)
-          ansible.builtin.template:
-            src: "{{ e2e_proj }}/../roles/semaphore/templates/ssh_known_hosts_ca.j2"
-            dest: "{{ e2e_dir }}/known_hosts-semaphore"
-            owner: root
-            group: root
-            mode: "0600"
-          vars:
-            semaphore_ssh_ca_hosts: "{{ e2e_contract.ssh_ca_hosts }}"
-            semaphore_ssh_ca_host_ca_keys:
-              - "{{ e2e_keys.host_standby }}"
-              - "{{ (e2e_next_standby.content | b64decode) | trim }}"
-
-        - name: Write the Mac's known_hosts that still has the old key in its lines, with the @revoked line
-          ansible.builtin.copy:
-            dest: "{{ e2e_dir }}/known_hosts-stale-revoked"
-            owner: root
-            group: root
-            mode: "0600"
-            content: |
-              {{ (e2e_lines.content | b64decode) }}
-              @revoked * {{ e2e_keys.host_active.split()[:2] | join(' ') }}
-
-        - name: Test_host_ca_rotation_drill - before the switch both host certificates are accepted
-          ansible.builtin.include_tasks: files/e2e/host-verify.yml
-          vars:
-            hv_name: nas.de.int.wahlberger.dev
-            hv_port: "{{ item }}"
-            hv_kh: "{{ e2e_dir }}/known_hosts-lines"
-            hv_expect: cert
-          loop: [2230, 2231]
-
-        - name: Test_host_ca_rotation_drill - after it the old host CA's certificate is rejected, the new one accepted (FR-61)
-          ansible.builtin.include_tasks: files/e2e/host-verify.yml
-          vars:
-            hv_name: nas.de.int.wahlberger.dev
-            hv_port: "{{ item.port }}"
-            hv_kh: "{{ e2e_dir }}/{{ item.kh }}"
-            hv_expect: "{{ item.expect }}"
-            hv_reason: "{{ item.reason | default('') }}"
-          loop:
-            - {who: Semaphore, kh: known_hosts-semaphore, port: 2230, expect: refused, reason: 'No ED25519 host key is known for nas'}
-            - {who: Semaphore, kh: known_hosts-semaphore, port: 2231, expect: cert}
-            - {who: Mac, kh: known_hosts-rotated, port: 2230, expect: refused, reason: 'is marked as revoked'}
-            - {who: Mac, kh: known_hosts-rotated, port: 2231, expect: cert}
-            - {who: Mac with the old key still in its lines, kh: known_hosts-stale-revoked, port: 2230, expect: refused, reason: 'is marked as revoked'}
-            - {who: Mac with the old key still in its lines, kh: known_hosts-stale-revoked, port: 2231, expect: cert}
-          loop_control:
-            label: "{{ item.who }} {{ item.port }}"
-
-        - name: Stop the host CA rotation drill's processes
-          ansible.builtin.include_tasks: "files/e2e/{{ item.file }}"
-          vars:
-            hs_name: "{{ item.name }}"
-            dca_name: "{{ item.name }}"
-          loop:
-            - {file: host-sshd-stop.yml, name: hostrot-old}
-            - {file: host-sshd-stop.yml, name: hostrot-new}
-            - {file: drill-ca-stop.yml, name: hostrot}
-          loop_control:
-            label: "{{ item.name }}"
-
-        # ------------------------------------------ test_restore_drill (FR-45, NFR-04)
-        # A copy of the CA's data directory and passwords, started outside the scenario's
-        # CA, signs a certificate that sshd (trusting the active user CA key) accepts.
-        # The clock starts before the copy and stops at the accepted login.
-        - name: Start a CA from a copy of the data directory and the passwords
-          ansible.builtin.include_tasks: files/e2e/drill-ca-start.yml
-          vars:
-            dca_name: restore
-            dca_port: 9003
-
-        - name: Get an owner certificate from the restored CA
-          ansible.builtin.include_tasks: files/e2e/owner-cert.yml
-          vars:
-            oc_prefix: restored
-            oc_ca_port: 9003
-
-        - name: Log in with the restored CA's certificate
-          ansible.builtin.command: >-
-            {{ e2e_ssh_base }} -b 10.10.249.6 -i {{ e2e_dir }}/restored
-            -o CertificateFile={{ e2e_dir }}/restored-cert.pub {{ e2e_account }}@10.10.249.6 id -un
-          register: e2e_restored_login
-          changed_when: false
-          failed_when: false
-
-        - name: Note the time of the accepted login
-          ansible.builtin.command: date +%s.%N
-          register: e2e_restore_end
-          changed_when: false
-
-        - name: Test_restore_drill - the restored CA's certificate is accepted (FR-45)
-          vars:
-            e2e_restore_seconds: "{{ (e2e_restore_end.stdout | float) - (dca_started_at | float) }}"
-          ansible.builtin.assert:
-            that:
-              - oc_cert.stdout is search('Signing CA:\s+ED25519 ' ~ (e2e_user_fps.stdout_lines[0] | regex_escape))
-              - e2e_restored_login.rc == 0
-              - e2e_restored_login.stdout == e2e_account
-              - e2e_restore_seconds | float < 3600
-            fail_msg: "rc={{ e2e_restored_login.rc }} {{ e2e_restored_login.stderr }} {{ oc_cert.stdout }}"
-            success_msg: >-
-              restore drill {{ lookup('pipe', 'date +%Y-%m-%d') }}: copy of the CA data started and its
-              certificate accepted in {{ '%.1f' | format(e2e_restore_seconds | float) }} s
-              (NFR-04 allows 3600 s for the real restore; the runbook records the rollout run)
-
-        - name: Stop the restored CA
-          ansible.builtin.include_tasks: files/e2e/drill-ca-stop.yml
-          vars:
-            dca_name: restore
-
-        # --------------------------------------------- test_rotation_drill (FR-40, 41)
-        # The standby user CA key is trusted from the start, as in production (contract:
-        # active + standby). The CA then signs with it; no sshd trust file may change
-        # before that switch, and only the revocation list afterwards.
-        - name: Write the playbook of the role re-runs
-          ansible.builtin.copy:
-            dest: "{{ e2e_eph }}/ssh-certs-e2e-run.yml"
-            mode: "0644"
-            content: |
-              ---
-              - name: Run the ssh_certificates role (verify_e2e.yml)
-                hosts: all
-                become: true
-                gather_facts: false
-                roles:
-                  - role: wahlberger.homelab.ssh_certificates
-          delegate_to: localhost
-          become: false
-
-        - name: Read the CA's root fingerprint
-          ansible.builtin.command: "step certificate fingerprint {{ e2e_ca_dir }}/certs/root_ca.crt"
-          register: e2e_root_fp
-          changed_when: false
-
-        - name: Keep the role inputs of the drill
-          ansible.builtin.set_fact:
-            e2e_role_vars:
-              ssh_certificates_ca_root_fingerprint: "{{ e2e_root_fp.stdout | trim }}"
-              ssh_ca_owner_mac_zerotier_address: "{{ e2e_mac }}"
-              ssh_certificates_user_ca_keys: ["{{ e2e_keys.user_active }}", "{{ e2e_keys.user_standby }}"]
-              ssh_certificates_revoked: ["serial: 4242", "id: revoked-id"]
-
-        - name: Write the user CA public keys
-          ansible.builtin.copy:
-            dest: "{{ e2e_dir }}/{{ item }}.pub"
-            content: "{{ e2e_keys[item] }}\n"
-            owner: root
-            group: root
-            mode: "0644"
-          loop: [user_active, user_standby]
-
-        - name: Trust the active and the standby user CA key, nothing retired yet
-          ansible.builtin.command:
-            argv: "{{ e2e_run + ['-e', e2e_role_vars | to_json] }}"
-          register: e2e_run_before
-          changed_when: false
-          delegate_to: localhost
-          become: false
-
-        - name: Snapshot sshd's trust files before the switch
-          ansible.builtin.shell:
-            cmd: |
-              set -eu
-              sha256sum {{ e2e_trust_files }}
-              sha256sum /etc/ssh/ssh_revoked_keys.krl
-              for key in user_active user_standby; do
-                rc=0
-                ssh-keygen -Q -f /etc/ssh/ssh_revoked_keys.krl {{ e2e_dir }}/$key.pub >/dev/null 2>&1 || rc=$?
-                echo "$key krl-rc $rc"
-              done
-          register: e2e_trust_before
-          changed_when: false
-
-        - name: Get an owner certificate from the production CA (signed by the active key)
-          ansible.builtin.include_tasks: files/e2e/owner-cert.yml
-          vars:
-            oc_prefix: rot-old
-
-        - name: Keep the old certificate's description
-          ansible.builtin.set_fact:
-            e2e_rot_old_text: "{{ oc_cert.stdout }}"
-
-        - name: Start a CA that signs user certificates with the standby user CA key
-          ansible.builtin.include_tasks: files/e2e/drill-ca-start.yml
-          vars:
-            dca_name: userrot
-            dca_port: 9001
-            dca_user_standby: true
-
-        - name: Get an owner certificate from that CA
-          ansible.builtin.include_tasks: files/e2e/owner-cert.yml
-          vars:
-            oc_prefix: rot-new
-            oc_ca_port: 9001
-
-        - name: Keep the new certificate's description
-          ansible.builtin.set_fact:
-            e2e_rot_new_text: "{{ oc_cert.stdout }}"
-
-        - name: Check the certificates are signed by the active and the standby user CA key
-          ansible.builtin.assert:
-            that:
-              - e2e_rot_old_text is search('Signing CA:\s+ED25519 ' ~ (e2e_user_fps.stdout_lines[0] | regex_escape))
-              - e2e_rot_new_text is search('Signing CA:\s+ED25519 ' ~ (e2e_user_fps.stdout_lines[1] | regex_escape))
-              - e2e_rot_new_text is search('source-address 10\.10\.0\.0/16')
-            fail_msg: "{{ e2e_rot_old_text }} / {{ e2e_rot_new_text }} / {{ e2e_user_fps.stdout_lines }}"
-
-        - name: Note when the rotation logins start
+        - name: Note when the logins start
           ansible.builtin.command: date +%s
-          register: e2e_rot_start
+          register: e2e_login_start
           changed_when: false
 
-        - name: Log in with both certificates after the CA switched and before any revocation
+        # Form A: the CA's own certificate (source-address = every host's owner row plus the
+        # Mac). Form B: no source-address, so only the principals' from= list guards it. This
+        # instance is nas: owner row 10.10.0.0/16 plus the Mac's /32. 10.243.163.88 is in the
+        # certificate's list (the ops, ci and edge row) but not in nas' row.
+        - name: Log in with an owner certificate from each source
           ansible.builtin.command: >-
-            {{ e2e_ssh_base }} -b {{ item.src }} -i {{ e2e_dir }}/{{ item.cert }}
-            -o CertificateFile={{ e2e_dir }}/{{ item.cert }}-cert.pub {{ e2e_account }}@{{ item.src }} id -un
-          register: e2e_rot_logins
+            {{ e2e_ssh_base }} -b {{ item.src }} -i {{ e2e_dir }}/{{ 'owner' if item.form == 'A' else 'nosrc' }}
+            -o CertificateFile={{ e2e_dir }}/{{ 'owner' if item.form == 'A' else 'nosrc' }}-cert.pub
+            {{ e2e_account }}@{{ item.src }} id -un
+          register: e2e_logins
           changed_when: false
           failed_when: false
           loop:
-            - {test: "certificate of the standby key (no trust change)", cert: rot-new, src: 10.10.249.1, ok: true}
-            - {test: "certificate of the old key (not yet revoked)", cert: rot-old, src: 10.10.249.2, ok: true}
+            - {test: "CA certificate from the LAN", form: A, src: 10.10.250.21, ok: true}
+            - {test: "CA certificate from the Mac", form: A, src: 10.243.99.9, ok: true}
+            - {test: "CA certificate from another host's row", form: A, src: 10.243.163.88, ok: false, why: principals}
+            - {test: "CA certificate from an address in no list", form: A, src: 10.20.250.1, ok: false, why: cert}
+            - {test: "CA certificate from the Mac's neighbour", form: A, src: 10.243.99.200, ok: false, why: cert}
+            - {test: "CA certificate from a public address", form: A, src: 192.0.2.7, ok: false, why: cert}
+            - {test: "certificate without source-address from the LAN", form: B, src: 10.10.250.22, ok: true}
+            - {test: "certificate without source-address from the Mac", form: B, src: 10.243.99.9, ok: true}
+            - {test: "certificate without source-address from another host's row", form: B, src: 10.243.163.90, ok: false, why: principals}
+            - {test: "certificate without source-address from a public address", form: B, src: 192.0.2.8, ok: false, why: principals}
+            - {test: "certificate without source-address from the Mac's neighbour", form: B, src: 10.243.99.201, ok: false, why: principals}
           loop_control:
-            label: "{{ item.test }}"
+            label: "{{ item.test }} ({{ item.src }})"
 
-        - name: Snapshot sshd's trust files after the switch
-          ansible.builtin.shell:
-            cmd: |
-              set -eu
-              sha256sum {{ e2e_trust_files }}
-              sha256sum /etc/ssh/ssh_revoked_keys.krl
-              for key in user_active user_standby; do
-                rc=0
-                ssh-keygen -Q -f /etc/ssh/ssh_revoked_keys.krl {{ e2e_dir }}/$key.pub >/dev/null 2>&1 || rc=$?
-                echo "$key krl-rc $rc"
-              done
-          register: e2e_trust_switched
-          changed_when: false
-
-        - name: Test_rotation_drill - the standby key's certificate logs in with no change to any trust file (FR-40)
+        - name: Test_owner_cert_login and test_owner_cert_refused_from_other_source - each outcome (FR-21)
           ansible.builtin.assert:
-            that:
-              - e2e_run_before.rc == 0
-              - e2e_rot_logins.results | map(attribute='rc') | list == [0, 0]
-              - e2e_rot_logins.results | map(attribute='stdout') | unique | list == [e2e_account]
-              - e2e_trust_switched.stdout == e2e_trust_before.stdout
-              - e2e_trust_before.stdout is search('user_active krl-rc 0')
-              - e2e_trust_before.stdout is search('user_standby krl-rc 0')
-            fail_msg: >-
-              {{ e2e_rot_logins.results | map(attribute='stderr') | list }} {{ e2e_trust_before.stdout_lines }}
-              / {{ e2e_trust_switched.stdout_lines }}
-
-        - name: Put the old user CA key into the revocation list (FR-41)
-          ansible.builtin.command:
-            argv: >-
-              {{ e2e_run + ['-e', e2e_role_vars | combine({'ssh_certificates_revoked': e2e_role_vars.ssh_certificates_revoked
-              + [e2e_keys.user_active]}) | to_json] }}
-          register: e2e_run_revoke
-          changed_when: false
-          delegate_to: localhost
-          become: false
-
-        - name: Snapshot sshd's trust files after the revocation
-          ansible.builtin.shell:
-            cmd: |
-              set -eu
-              sha256sum {{ e2e_trust_files }}
-              sha256sum /etc/ssh/ssh_revoked_keys.krl
-              for key in user_active user_standby; do
-                rc=0
-                ssh-keygen -Q -f /etc/ssh/ssh_revoked_keys.krl {{ e2e_dir }}/$key.pub >/dev/null 2>&1 || rc=$?
-                echo "$key krl-rc $rc"
-              done
-          register: e2e_trust_revoked
-          changed_when: false
-
-        - name: Log in with the old and the new certificate after the revocation
-          ansible.builtin.command: >-
-            {{ e2e_ssh_base }} -b {{ item.src }} -i {{ e2e_dir }}/{{ item.cert }}
-            -o CertificateFile={{ e2e_dir }}/{{ item.cert }}-cert.pub {{ e2e_account }}@{{ item.src }} id -un
-          register: e2e_rot_after
-          changed_when: false
-          failed_when: false
-          loop:
-            - {test: "certificate of the revoked old key", cert: rot-old, src: 10.10.249.3, ok: false}
-            - {test: "certificate of the standby key", cert: rot-new, src: 10.10.249.4, ok: true}
+            that: >-
+              (item.rc == 0 and item.stdout == e2e_account) if item.item.ok
+              else (item.rc == 255 and item.stderr is search('Permission denied'))
+            fail_msg: "{{ item.item.test }}: rc={{ item.rc }} {{ item.stdout }} {{ item.stderr }}"
+            quiet: true
+          loop: "{{ e2e_logins.results }}"
           loop_control:
-            label: "{{ item.test }}"
+            label: "{{ item.item.test }} ({{ item.item.src }})"
 
-        - name: Read sshd's log of the rotation logins
-          ansible.builtin.command: "journalctl -u sshd.service --since @{{ e2e_rot_start.stdout }} -o cat --no-pager"
-          register: e2e_rot_log
+        - name: Read sshd's log of those logins
+          ansible.builtin.command: "journalctl -u sshd.service --since @{{ e2e_login_start.stdout }} -o cat --no-pager"
+          register: e2e_sshd_log
           changed_when: false
           retries: 10
           delay: 1
-          until: e2e_rot_log.stdout is search('10\.10\.249\.3')
+          until: >-
+            e2e_sshd_log.stdout | regex_findall('Authentication tried for') | length
+            >= e2e_logins.results | rejectattr('item.ok') | list | length
 
-        - name: Test_rotation_drill - the old key is in the revocation list, only that list changed, the old certificate is refused (FR-41)
+        - name: Check sshd names the reason for each refusal and the certificate for each login
           vars:
-            e2e_trust_lines_before: "{{ e2e_trust_before.stdout_lines[:3] }}"
-            e2e_trust_lines_after: "{{ e2e_trust_revoked.stdout_lines[:3] }}"
+            e2e_reason:
+              principals: >-
+                principals: Authentication tried for {{ e2e_account }} with correct key but not from a permitted host
+                \(host={{ item.item.src | regex_escape }}, ip=
+              cert: >-
+                cert: Authentication tried for {{ e2e_account }} with valid certificate but not from a permitted source
+                address \({{ item.item.src | regex_escape }}\)
+              accepted: 'Accepted publickey for {{ e2e_account }} from {{ item.item.src | regex_escape }} port \d+ ssh2: ED25519-CERT '
+          ansible.builtin.assert:
+            that: e2e_sshd_log.stdout is search(e2e_reason[item.item.why | default('accepted')])
+            fail_msg: "{{ item.item.test }}: {{ e2e_sshd_log.stdout_lines | select('search', item.item.src | regex_escape) | list }}"
+            quiet: true
+          loop: "{{ e2e_logins.results }}"
+          loop_control:
+            label: "{{ item.item.test }} ({{ item.item.src }})"
+
+        # ============================== test_host_cert_principals (FR-26, 37) and break-glass
+        - name: Install the lines of scripts/ssh-known-hosts.py as the client's known_hosts
+          ansible.builtin.include_tasks: files/e2e/known-hosts-lines.yml
+          vars:
+            kl_name: lines
+            kl_active: "{{ e2e_keys.host_active }}"
+            kl_standby: "{{ e2e_keys.host_standby }}"
+
+        - name: Read the generated lines
+          ansible.builtin.slurp:
+            src: "{{ e2e_dir }}/known_hosts-lines"
+          register: e2e_lines
+
+        - name: Check the client has only the generated @cert-authority lines (active, then standby)
+          vars:
+            e2e_all_names: >-
+              {{ e2e_hosts | map('extract', e2e_contract.ssh_ca_hosts) | map(attribute='connection_names') | flatten | unique | list }}
+            e2e_line_list: "{{ (e2e_lines.content | b64decode).splitlines() }}"
           ansible.builtin.assert:
             that:
-              - e2e_run_revoke.rc == 0
-              - e2e_trust_lines_after == e2e_trust_lines_before
-              - e2e_trust_revoked.stdout_lines[3] != e2e_trust_before.stdout_lines[3]
-              - e2e_trust_revoked.stdout is search('user_active krl-rc 1')
-              - e2e_trust_revoked.stdout is search('user_standby krl-rc 0')
-              - e2e_rot_after.results[0].rc == 255
-              - e2e_rot_after.results[0].stderr is search('Permission denied')
-              - e2e_rot_after.results[1].rc == 0
-              - e2e_rot_after.results[1].stdout == e2e_account
-              - e2e_rot_log.stdout is search('10\.10\.249\.3')
-            fail_msg: >-
-              {{ e2e_trust_before.stdout_lines }} / {{ e2e_trust_revoked.stdout_lines }}
-              {{ e2e_rot_after.results | map(attribute='stderr') | list }} {{ e2e_rot_log.stdout_lines | select('search', '249') | list }}
+              - e2e_line_list | length == 2
+              - e2e_line_list | select('match', '^@cert-authority ') | list | length == 2
+              - e2e_line_list[0] is search(' ' ~ (e2e_keys.host_active.split()[1] | regex_escape) ~ ' ')
+              - e2e_line_list[1] is search(' ' ~ (e2e_keys.host_standby.split()[1] | regex_escape) ~ ' ')
+              - e2e_line_list[0].split()[1] == e2e_all_names | join(',')
+            fail_msg: "{{ e2e_lines.content | b64decode }}"
 
-        - name: Stop the user CA rotation drill's CA
-          ansible.builtin.include_tasks: files/e2e/drill-ca-stop.yml
+        - name: Create each host's key
+          ansible.builtin.command:
+            argv: [ssh-keygen, -q, -t, ed25519, -N, "", -C, "hostkey-{{ item }}", -f, "{{ e2e_dir }}/hostkey-{{ item }}"]
+            creates: "{{ e2e_dir }}/hostkey-{{ item }}"
+          loop: "{{ e2e_hosts }}"
+
+        # The bootstrap provisioner accepts only names that all belong to one host's row (FR-56).
+        - name: Get each host's certificate from the CA with that host's connection names
           vars:
-            dca_name: userrot
+            e2e_names: >-
+              {{ e2e_contract.ssh_ca_hosts[item].connection_names + (e2e_contract.ssh_ca_hosts[item].connection_names_extra | default([], true)) }}
+          ansible.builtin.command:
+            argv: >-
+              {{ ['step', 'ssh', 'certificate', e2e_names[0], e2e_dir ~ '/hostkey-' ~ item ~ '.pub', '--host', '--sign',
+                  '--not-after=1h', '--force', '--ca-url=https://127.0.0.1:9000']
+                 + (e2e_names | map('regex_replace', '^', '--principal=') | list) + e2e_ca_host_args }}
+          loop: "{{ e2e_hosts }}"
+          changed_when: false
+
+        - name: Read the host certificates
+          ansible.builtin.command: "ssh-keygen -Lf {{ e2e_dir }}/hostkey-{{ item }}-cert.pub"
+          loop: "{{ e2e_hosts }}"
+          register: e2e_host_certs
+          changed_when: false
+
+        - name: Check each certificate is a host certificate of the active host CA with the host's names
+          vars:
+            e2e_names: >-
+              {{ e2e_contract.ssh_ca_hosts[item.item].connection_names + (e2e_contract.ssh_ca_hosts[item.item].connection_names_extra | default([], true)) }}
+            e2e_cert_principals: >-
+              {{ item.stdout | regex_findall('(?m)^[ ]{12,}(\S+)$') | sort }}
+          ansible.builtin.assert:
+            that:
+              - item.stdout is search('host certificate')
+              - e2e_cert_principals == e2e_names | sort
+            fail_msg: "{{ item.item }}: {{ item.stdout }}"
+            quiet: true
+          loop: "{{ e2e_host_certs.results }}"
+          loop_control:
+            label: "{{ item.item }}"
+
+    - name: Run the rehearsals that start test processes
+      block:
+        - name: Host certificate, break-glass and host CA rotation rehearsals
+          when: lookup('ansible.builtin.env', 'SSH_CERTS_PART') in ['', 'e2e']
+          block:
+            - name: Start one test sshd per host with its certificate
+              ansible.builtin.include_tasks: files/e2e/host-sshd.yml
+              vars:
+                hs_name: "{{ item }}"
+                hs_port: "{{ e2e_host_ports[item] }}"
+                hs_key: "{{ e2e_dir }}/hostkey-{{ item }}"
+                hs_cert: "{{ e2e_dir }}/hostkey-{{ item }}-cert.pub"
+              loop: "{{ e2e_hosts }}"
+
+            - name: Test_host_cert_principals - every connection name of every host, as written (FR-26, FR-37)
+              ansible.builtin.include_tasks: files/e2e/host-verify.yml
+              vars:
+                hv_name: "{{ item.name }}"
+                hv_port: "{{ e2e_host_ports[item.host] }}"
+                hv_kh: "{{ e2e_dir }}/known_hosts-lines"
+                hv_expect: cert
+              loop: "{{ e2e_host_names }}"
+              loop_control:
+                label: "{{ item.host }}: {{ item.name }}"
+
+            - name: Test_host_cert_principals - a name outside the certificate's principals is refused
+              ansible.builtin.include_tasks: files/e2e/host-verify.yml
+              vars:
+                hv_name: "{{ item.name }}"
+                hv_port: "{{ e2e_host_ports.nas }}"
+                hv_kh: "{{ e2e_dir }}/known_hosts-lines"
+                hv_expect: refused
+                hv_reason: "{{ item.reason }}"
+              loop:
+                - {name: ops.de.wahlberger.dev, reason: 'Certificate invalid: name is not a listed principal'}
+                - {name: edge.de.int.wahlberger.dev., reason: 'Certificate invalid: name is not a listed principal'}
+                - {name: evil.example, reason: 'No ED25519 host key is known for evil.example'}
+              loop_control:
+                label: "{{ item.name }}"
+
+            # --------------- test_break_glass_known_hosts_verifies_expired_cert_host (FR-38)
+            # The CA refuses a validity in the past, so the expired certificates are signed
+            # with the active host CA key itself.
+            - name: Sign an expired host certificate for each host with the active host CA key
+              vars:
+                e2e_names: >-
+                  {{ e2e_contract.ssh_ca_hosts[item].connection_names + (e2e_contract.ssh_ca_hosts[item].connection_names_extra | default([], true)) }}
+              ansible.builtin.shell:
+                cmd: |
+                  set -eu
+                  cp hostkey-{{ item }}.pub hostkey-{{ item }}-expired.pub
+                  ssh-keygen -q -s {{ e2e_ceremony }}/vault-nas/ssh_host_ca_active.key -h -I expired-{{ item }} \
+                    -n {{ e2e_names | join(',') }} -V -31d:-1d hostkey-{{ item }}-expired.pub
+                chdir: "{{ e2e_dir }}"
+              environment:
+                SSH_ASKPASS: "{{ e2e_dir }}/askpass-host"
+                SSH_ASKPASS_REQUIRE: force
+              loop: "{{ e2e_hosts }}"
+              changed_when: false
+
+            - name: Write the break-glass known_hosts (each host's plain public key, no CA)
+              vars:
+                e2e_names: >-
+                  {{ e2e_contract.ssh_ca_hosts[item].connection_names + (e2e_contract.ssh_ca_hosts[item].connection_names_extra | default([], true)) }}
+              ansible.builtin.shell:
+                cmd: |
+                  set -eu
+                  printf '%s %s\n' '{{ e2e_names | join(',') }}' "$(cut -d' ' -f1,2 hostkey-{{ item }}.pub)" >> known_hosts-breakglass
+                chdir: "{{ e2e_dir }}"
+              loop: "{{ e2e_hosts }}"
+              changed_when: false
+
+            - name: Present the expired certificates instead
+              ansible.builtin.include_tasks: files/e2e/host-sshd.yml
+              vars:
+                hs_name: "{{ item }}"
+                hs_port: "{{ e2e_host_ports[item] }}"
+                hs_key: "{{ e2e_dir }}/hostkey-{{ item }}"
+                hs_cert: "{{ e2e_dir }}/hostkey-{{ item }}-expired-cert.pub"
+              loop: "{{ e2e_hosts }}"
+
+            - name: Test_break_glass_known_hosts_verifies_expired_cert_host - verified by the plain key (FR-38)
+              ansible.builtin.include_tasks: files/e2e/host-verify.yml
+              vars:
+                hv_name: "{{ item.name }}"
+                hv_port: "{{ e2e_host_ports[item.host] }}"
+                hv_kh: "{{ e2e_dir }}/known_hosts-breakglass"
+                hv_expect: key
+              loop: "{{ e2e_host_names }}"
+              loop_control:
+                label: "{{ item.host }}: {{ item.name }}"
+
+            - name: Test_break_glass_known_hosts_verifies_expired_cert_host - the @cert-authority lines refuse the expired certificate
+              ansible.builtin.include_tasks: files/e2e/host-verify.yml
+              vars:
+                hv_name: "{{ item.name }}"
+                hv_port: "{{ e2e_host_ports[item.host] }}"
+                hv_kh: "{{ e2e_dir }}/known_hosts-lines"
+                hv_expect: refused
+                hv_reason: 'Certificate invalid: expired'
+              loop: "{{ e2e_host_names }}"
+              loop_control:
+                label: "{{ item.host }}: {{ item.name }}"
+
+            - name: Stop the per-host test sshd instances
+              ansible.builtin.include_tasks: files/e2e/host-sshd-stop.yml
+              vars:
+                hs_name: "{{ item }}"
+              loop: "{{ e2e_hosts }}"
+
+            # ----------------------------------------- test_host_ca_rotation_drill (FR-61)
+            # nas' host key, certified by the old (active) host CA, and again by the CA after
+            # the standby host CA key became its signing key.
+            - name: Start a CA that signs host certificates with the standby host CA key
+              ansible.builtin.include_tasks: files/e2e/drill-ca-start.yml
+              vars:
+                dca_name: hostrot
+                dca_port: 9002
+                dca_host_standby: true
+
+            - name: Get nas' host certificate from the rotated CA
+              vars:
+                e2e_names: "{{ e2e_contract.ssh_ca_hosts.nas.connection_names }}"
+              ansible.builtin.shell:
+                executable: /bin/bash
+                cmd: |
+                  set -euo pipefail
+                  cp hostkey-nas.pub hostkey-nas-rotated.pub
+                  step ssh certificate {{ e2e_names[0] }} hostkey-nas-rotated.pub --host --sign --not-after=1h --force \
+                    --ca-url=https://127.0.0.1:9002 {{ e2e_names | map('regex_replace', '^', '--principal=') | join(' ') }} \
+                    {{ e2e_ca_host_args | join(' ') }} >/dev/null
+                  ssh-keygen -Lf hostkey-nas-rotated-cert.pub | sed -n 's/^ *Signing CA: [^ ]* //p' | cut -d' ' -f1
+                  ssh-keygen -Lf hostkey-nas-cert.pub | sed -n 's/^ *Signing CA: [^ ]* //p' | cut -d' ' -f1
+                  printf '%s\n' '{{ e2e_keys.host_active }}' > /run/e2e-host-active.pub
+                  printf '%s\n' '{{ e2e_keys.host_standby }}' > /run/e2e-host-standby.pub
+                  ssh-keygen -lf /run/e2e-host-standby.pub | cut -d' ' -f2
+                  ssh-keygen -lf /run/e2e-host-active.pub | cut -d' ' -f2
+                  rm -f /run/e2e-host-active.pub /run/e2e-host-standby.pub
+                chdir: "{{ e2e_dir }}"
+              register: e2e_rotated_host_cert
+              changed_when: false
+
+            - name: Check the new certificate is signed by the standby host CA key, the old one by the active
+              ansible.builtin.assert:
+                that:
+                  - e2e_rotated_host_cert.stdout_lines[0] == e2e_rotated_host_cert.stdout_lines[2]
+                  - e2e_rotated_host_cert.stdout_lines[1] == e2e_rotated_host_cert.stdout_lines[3]
+                  - e2e_rotated_host_cert.stdout_lines[0] != e2e_rotated_host_cert.stdout_lines[1]
+                fail_msg: "{{ e2e_rotated_host_cert.stdout_lines }}"
+
+            - name: Start a test sshd with the old certificate and one with the new
+              ansible.builtin.include_tasks: files/e2e/host-sshd.yml
+              vars:
+                hs_name: "{{ item.name }}"
+                hs_port: "{{ item.port }}"
+                hs_key: "{{ e2e_dir }}/hostkey-nas"
+                hs_cert: "{{ e2e_dir }}/{{ item.cert }}"
+              loop:
+                - {name: hostrot-old, port: 2230, cert: hostkey-nas-cert.pub}
+                - {name: hostrot-new, port: 2231, cert: hostkey-nas-rotated-cert.pub}
+              loop_control:
+                label: "{{ item.name }}"
+
+            # Before the switch: both host CA keys are in the lines, so a host certificate
+            # from either is accepted (FR-40 for the host CA).
+            # After: the standby is active and a fresh standby follows; the old key is gone
+            # from the lines (the repo's lines and Semaphore's known_hosts, FR-61) and the Mac
+            # also carries the mandatory @revoked line.
+            - name: Create the next standby host CA key (public half only is needed)
+              ansible.builtin.command:
+                argv: [ssh-keygen, -q, -t, ed25519, -N, "", -C, next-standby, -f, "{{ e2e_dir }}/next_host_standby"]
+                creates: "{{ e2e_dir }}/next_host_standby"
+
+            - name: Read the next standby host CA public key
+              ansible.builtin.slurp:
+                src: "{{ e2e_dir }}/next_host_standby.pub"
+              register: e2e_next_standby
+
+            - name: Write the known_hosts files of the Mac and of Semaphore after the rotation
+              ansible.builtin.include_tasks: files/e2e/known-hosts-lines.yml
+              vars:
+                kl_name: rotated
+                kl_active: "{{ e2e_keys.host_standby }}"
+                kl_standby: "{{ (e2e_next_standby.content | b64decode) | trim }}"
+                kl_extra: ["@revoked * {{ e2e_keys.host_active.split()[:2] | join(' ') }}"]
+
+            - name: Write Semaphore's known_hosts after the rotation (the semaphore role's template)
+              ansible.builtin.template:
+                src: "{{ e2e_proj }}/../roles/semaphore/templates/ssh_known_hosts_ca.j2"
+                dest: "{{ e2e_dir }}/known_hosts-semaphore"
+                owner: root
+                group: root
+                mode: "0600"
+              vars:
+                semaphore_ssh_ca_hosts: "{{ e2e_contract.ssh_ca_hosts }}"
+                semaphore_ssh_ca_host_ca_keys:
+                  - "{{ e2e_keys.host_standby }}"
+                  - "{{ (e2e_next_standby.content | b64decode) | trim }}"
+
+            - name: Write the Mac's known_hosts that still has the old key in its lines, with the @revoked line
+              ansible.builtin.copy:
+                dest: "{{ e2e_dir }}/known_hosts-stale-revoked"
+                owner: root
+                group: root
+                mode: "0600"
+                content: |
+                  {{ (e2e_lines.content | b64decode) }}
+                  @revoked * {{ e2e_keys.host_active.split()[:2] | join(' ') }}
+
+            - name: Test_host_ca_rotation_drill - before the switch both host certificates are accepted
+              ansible.builtin.include_tasks: files/e2e/host-verify.yml
+              vars:
+                hv_name: nas.de.int.wahlberger.dev
+                hv_port: "{{ item }}"
+                hv_kh: "{{ e2e_dir }}/known_hosts-lines"
+                hv_expect: cert
+              loop: [2230, 2231]
+
+            - name: Test_host_ca_rotation_drill - after it the old host CA's certificate is rejected, the new one accepted (FR-61)
+              ansible.builtin.include_tasks: files/e2e/host-verify.yml
+              vars:
+                hv_name: nas.de.int.wahlberger.dev
+                hv_port: "{{ item.port }}"
+                hv_kh: "{{ e2e_dir }}/{{ item.kh }}"
+                hv_expect: "{{ item.expect }}"
+                hv_reason: "{{ item.reason | default('') }}"
+              loop:
+                - {who: Semaphore, kh: known_hosts-semaphore, port: 2230, expect: refused, reason: 'No ED25519 host key is known for nas'}
+                - {who: Semaphore, kh: known_hosts-semaphore, port: 2231, expect: cert}
+                - {who: Mac, kh: known_hosts-rotated, port: 2230, expect: refused, reason: 'is marked as revoked'}
+                - {who: Mac, kh: known_hosts-rotated, port: 2231, expect: cert}
+                - {who: Mac with the old key still in its lines, kh: known_hosts-stale-revoked, port: 2230, expect: refused, reason: 'is marked as revoked'}
+                - {who: Mac with the old key still in its lines, kh: known_hosts-stale-revoked, port: 2231, expect: cert}
+              loop_control:
+                label: "{{ item.who }} {{ item.port }}"
+
+            - name: Stop the host CA rotation drill's processes
+              ansible.builtin.include_tasks: "files/e2e/{{ item.file }}"
+              vars:
+                hs_name: "{{ item.name }}"
+                dca_name: "{{ item.name }}"
+              loop:
+                - {file: host-sshd-stop.yml, name: hostrot-old}
+                - {file: host-sshd-stop.yml, name: hostrot-new}
+                - {file: drill-ca-stop.yml, name: hostrot}
+              loop_control:
+                label: "{{ item.name }}"
+
+        - name: Restore and user CA rotation drills
+          when: lookup('ansible.builtin.env', 'SSH_CERTS_PART') in ['', 'drills']
+          block:
+            # ------------------------------------------ test_restore_drill (FR-45, NFR-04)
+            # A copy of the CA's data directory and passwords, started outside the scenario's
+            # CA, signs a certificate that sshd (trusting the active user CA key) accepts.
+            # The clock starts before the copy and stops at the accepted login.
+            - name: Start a CA from a copy of the data directory and the passwords
+              ansible.builtin.include_tasks: files/e2e/drill-ca-start.yml
+              vars:
+                dca_name: restore
+                dca_port: 9003
+
+            - name: Get an owner certificate from the restored CA
+              ansible.builtin.include_tasks: files/e2e/owner-cert.yml
+              vars:
+                oc_prefix: restored
+                oc_ca_port: 9003
+
+            - name: Log in with the restored CA's certificate
+              ansible.builtin.command: >-
+                {{ e2e_ssh_base }} -b 10.10.249.6 -i {{ e2e_dir }}/restored
+                -o CertificateFile={{ e2e_dir }}/restored-cert.pub {{ e2e_account }}@10.10.249.6 id -un
+              register: e2e_restored_login
+              changed_when: false
+              failed_when: false
+
+            - name: Note the time of the accepted login
+              ansible.builtin.command: date +%s.%N
+              register: e2e_restore_end
+              changed_when: false
+
+            - name: Test_restore_drill - the restored CA's certificate is accepted (FR-45)
+              vars:
+                e2e_restore_seconds: "{{ (e2e_restore_end.stdout | float) - (dca_started_at | float) }}"
+              ansible.builtin.assert:
+                that:
+                  - oc_cert.stdout is search('Signing CA:\s+ED25519 ' ~ (e2e_user_fps.stdout_lines[0] | regex_escape))
+                  - e2e_restored_login.rc == 0
+                  - e2e_restored_login.stdout == e2e_account
+                  - e2e_restore_seconds | float < 3600
+                fail_msg: "rc={{ e2e_restored_login.rc }} {{ e2e_restored_login.stderr }} {{ oc_cert.stdout }}"
+                success_msg: >-
+                  restore drill {{ lookup('pipe', 'date +%Y-%m-%d') }}: copy of the CA data started and its
+                  certificate accepted in {{ '%.1f' | format(e2e_restore_seconds | float) }} s
+                  (NFR-04 allows 3600 s for the real restore; the runbook records the rollout run)
+
+            - name: Stop the restored CA
+              ansible.builtin.include_tasks: files/e2e/drill-ca-stop.yml
+              vars:
+                dca_name: restore
+
+            # --------------------------------------------- test_rotation_drill (FR-40, 41)
+            # The standby user CA key is trusted from the start, as in production (contract:
+            # active + standby). The CA then signs with it; no sshd trust file may change
+            # before that switch, and only the revocation list afterwards.
+            - name: Write the playbook of the role re-runs
+              ansible.builtin.copy:
+                dest: "{{ e2e_eph }}/ssh-certs-e2e-run.yml"
+                mode: "0644"
+                content: |
+                  ---
+                  - name: Run the ssh_certificates role (verify_e2e.yml)
+                    hosts: all
+                    become: true
+                    gather_facts: false
+                    roles:
+                      - role: wahlberger.homelab.ssh_certificates
+              delegate_to: localhost
+              become: false
+
+            - name: Read the CA's root fingerprint
+              ansible.builtin.command: "step certificate fingerprint {{ e2e_ca_dir }}/certs/root_ca.crt"
+              register: e2e_root_fp
+              changed_when: false
+
+            - name: Keep the role inputs of the drill
+              ansible.builtin.set_fact:
+                e2e_role_vars:
+                  ssh_certificates_ca_root_fingerprint: "{{ e2e_root_fp.stdout | trim }}"
+                  ssh_ca_owner_mac_zerotier_address: "{{ e2e_mac }}"
+                  ssh_certificates_user_ca_keys: ["{{ e2e_keys.user_active }}", "{{ e2e_keys.user_standby }}"]
+                  ssh_certificates_revoked: ["serial: 4242", "id: revoked-id"]
+
+            - name: Write the user CA public keys
+              ansible.builtin.copy:
+                dest: "{{ e2e_dir }}/{{ item }}.pub"
+                content: "{{ e2e_keys[item] }}\n"
+                owner: root
+                group: root
+                mode: "0644"
+              loop: [user_active, user_standby]
+
+            - name: Trust the active and the standby user CA key, nothing retired yet
+              ansible.builtin.command:
+                argv: "{{ e2e_run + ['-e', e2e_role_vars | to_json] }}"
+              register: e2e_run_before
+              changed_when: false
+              delegate_to: localhost
+              become: false
+
+            - name: Snapshot sshd's trust files before the switch
+              ansible.builtin.shell:
+                cmd: |
+                  set -eu
+                  sha256sum {{ e2e_trust_files }}
+                  sha256sum /etc/ssh/ssh_revoked_keys.krl
+                  for key in user_active user_standby; do
+                    rc=0
+                    ssh-keygen -Q -f /etc/ssh/ssh_revoked_keys.krl {{ e2e_dir }}/$key.pub >/dev/null 2>&1 || rc=$?
+                    echo "$key krl-rc $rc"
+                  done
+              register: e2e_trust_before
+              changed_when: false
+
+            - name: Get an owner certificate from the production CA (signed by the active key)
+              ansible.builtin.include_tasks: files/e2e/owner-cert.yml
+              vars:
+                oc_prefix: rot-old
+
+            - name: Keep the old certificate's description
+              ansible.builtin.set_fact:
+                e2e_rot_old_text: "{{ oc_cert.stdout }}"
+
+            - name: Start a CA that signs user certificates with the standby user CA key
+              ansible.builtin.include_tasks: files/e2e/drill-ca-start.yml
+              vars:
+                dca_name: userrot
+                dca_port: 9001
+                dca_user_standby: true
+
+            - name: Get an owner certificate from that CA
+              ansible.builtin.include_tasks: files/e2e/owner-cert.yml
+              vars:
+                oc_prefix: rot-new
+                oc_ca_port: 9001
+
+            - name: Keep the new certificate's description
+              ansible.builtin.set_fact:
+                e2e_rot_new_text: "{{ oc_cert.stdout }}"
+
+            - name: Check the certificates are signed by the active and the standby user CA key
+              ansible.builtin.assert:
+                that:
+                  - e2e_rot_old_text is search('Signing CA:\s+ED25519 ' ~ (e2e_user_fps.stdout_lines[0] | regex_escape))
+                  - e2e_rot_new_text is search('Signing CA:\s+ED25519 ' ~ (e2e_user_fps.stdout_lines[1] | regex_escape))
+                  - e2e_rot_new_text is search('source-address 10\.10\.0\.0/16')
+                fail_msg: "{{ e2e_rot_old_text }} / {{ e2e_rot_new_text }} / {{ e2e_user_fps.stdout_lines }}"
+
+            - name: Note when the rotation logins start
+              ansible.builtin.command: date +%s
+              register: e2e_rot_start
+              changed_when: false
+
+            - name: Log in with both certificates after the CA switched and before any revocation
+              ansible.builtin.command: >-
+                {{ e2e_ssh_base }} -b {{ item.src }} -i {{ e2e_dir }}/{{ item.cert }}
+                -o CertificateFile={{ e2e_dir }}/{{ item.cert }}-cert.pub {{ e2e_account }}@{{ item.src }} id -un
+              register: e2e_rot_logins
+              changed_when: false
+              failed_when: false
+              loop:
+                - {test: "certificate of the standby key (no trust change)", cert: rot-new, src: 10.10.249.1, ok: true}
+                - {test: "certificate of the old key (not yet revoked)", cert: rot-old, src: 10.10.249.2, ok: true}
+              loop_control:
+                label: "{{ item.test }}"
+
+            - name: Snapshot sshd's trust files after the switch
+              ansible.builtin.shell:
+                cmd: |
+                  set -eu
+                  sha256sum {{ e2e_trust_files }}
+                  sha256sum /etc/ssh/ssh_revoked_keys.krl
+                  for key in user_active user_standby; do
+                    rc=0
+                    ssh-keygen -Q -f /etc/ssh/ssh_revoked_keys.krl {{ e2e_dir }}/$key.pub >/dev/null 2>&1 || rc=$?
+                    echo "$key krl-rc $rc"
+                  done
+              register: e2e_trust_switched
+              changed_when: false
+
+            - name: Test_rotation_drill - the standby key's certificate logs in with no change to any trust file (FR-40)
+              ansible.builtin.assert:
+                that:
+                  - e2e_run_before.rc == 0
+                  - e2e_rot_logins.results | map(attribute='rc') | list == [0, 0]
+                  - e2e_rot_logins.results | map(attribute='stdout') | unique | list == [e2e_account]
+                  - e2e_trust_switched.stdout == e2e_trust_before.stdout
+                  - e2e_trust_before.stdout is search('user_active krl-rc 0')
+                  - e2e_trust_before.stdout is search('user_standby krl-rc 0')
+                fail_msg: >-
+                  {{ e2e_rot_logins.results | map(attribute='stderr') | list }} {{ e2e_trust_before.stdout_lines }}
+                  / {{ e2e_trust_switched.stdout_lines }}
+
+            - name: Put the old user CA key into the revocation list (FR-41)
+              ansible.builtin.command:
+                argv: >-
+                  {{ e2e_run + ['-e', e2e_role_vars | combine({'ssh_certificates_revoked': e2e_role_vars.ssh_certificates_revoked
+                  + [e2e_keys.user_active]}) | to_json] }}
+              register: e2e_run_revoke
+              changed_when: false
+              delegate_to: localhost
+              become: false
+
+            - name: Snapshot sshd's trust files after the revocation
+              ansible.builtin.shell:
+                cmd: |
+                  set -eu
+                  sha256sum {{ e2e_trust_files }}
+                  sha256sum /etc/ssh/ssh_revoked_keys.krl
+                  for key in user_active user_standby; do
+                    rc=0
+                    ssh-keygen -Q -f /etc/ssh/ssh_revoked_keys.krl {{ e2e_dir }}/$key.pub >/dev/null 2>&1 || rc=$?
+                    echo "$key krl-rc $rc"
+                  done
+              register: e2e_trust_revoked
+              changed_when: false
+
+            - name: Log in with the old and the new certificate after the revocation
+              ansible.builtin.command: >-
+                {{ e2e_ssh_base }} -b {{ item.src }} -i {{ e2e_dir }}/{{ item.cert }}
+                -o CertificateFile={{ e2e_dir }}/{{ item.cert }}-cert.pub {{ e2e_account }}@{{ item.src }} id -un
+              register: e2e_rot_after
+              changed_when: false
+              failed_when: false
+              loop:
+                - {test: "certificate of the revoked old key", cert: rot-old, src: 10.10.249.3, ok: false}
+                - {test: "certificate of the standby key", cert: rot-new, src: 10.10.249.4, ok: true}
+              loop_control:
+                label: "{{ item.test }}"
+
+            - name: Read sshd's log of the rotation logins
+              ansible.builtin.command: "journalctl -u sshd.service --since @{{ e2e_rot_start.stdout }} -o cat --no-pager"
+              register: e2e_rot_log
+              changed_when: false
+              retries: 10
+              delay: 1
+              until: e2e_rot_log.stdout is search('10\.10\.249\.3')
+
+            - name: Test_rotation_drill - the old key is in the revocation list, only that list changed, the old certificate is refused (FR-41)
+              vars:
+                e2e_trust_lines_before: "{{ e2e_trust_before.stdout_lines[:3] }}"
+                e2e_trust_lines_after: "{{ e2e_trust_revoked.stdout_lines[:3] }}"
+              ansible.builtin.assert:
+                that:
+                  - e2e_run_revoke.rc == 0
+                  - e2e_trust_lines_after == e2e_trust_lines_before
+                  - e2e_trust_revoked.stdout_lines[3] != e2e_trust_before.stdout_lines[3]
+                  - e2e_trust_revoked.stdout is search('user_active krl-rc 1')
+                  - e2e_trust_revoked.stdout is search('user_standby krl-rc 0')
+                  - e2e_rot_after.results[0].rc == 255
+                  - e2e_rot_after.results[0].stderr is search('Permission denied')
+                  - e2e_rot_after.results[1].rc == 0
+                  - e2e_rot_after.results[1].stdout == e2e_account
+                  - e2e_rot_log.stdout is search('10\.10\.249\.3')
+                fail_msg: >-
+                  {{ e2e_trust_before.stdout_lines }} / {{ e2e_trust_revoked.stdout_lines }}
+                  {{ e2e_rot_after.results | map(attribute='stderr') | list }} {{ e2e_rot_log.stdout_lines | select('search', '249') | list }}
+
+            - name: Stop the user CA rotation drill's CA
+              ansible.builtin.include_tasks: files/e2e/drill-ca-stop.yml
+              vars:
+                dca_name: userrot
+
       always:
         - name: Stop every test process of these rehearsals
           ansible.builtin.include_tasks: "files/e2e/{{ item.file }}"

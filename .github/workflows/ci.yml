@@ -128,11 +128,12 @@ jobs:
         # ssh-certs verifies one area per leg (molecule/ssh-certs/verify.yml), so no leg
         # takes much longer than a playbook scenario.
         include:
-          - {scenario: ssh-certs, part: ca}
-          - {scenario: ssh-certs, part: trust}
-          - {scenario: ssh-certs, part: rollback}
-          - {scenario: ssh-certs, part: hostcert}
-          - {scenario: ssh-certs, part: e2e}
+          - {scenario: ssh-certs, part: ca, second: idempotence}
+          - {scenario: ssh-certs, part: trust, second: syntax}
+          - {scenario: ssh-certs, part: rollback, second: syntax}
+          - {scenario: ssh-certs, part: hostcert, second: syntax}
+          - {scenario: ssh-certs, part: e2e, second: syntax}
+          - {scenario: ssh-certs, part: drills, second: syntax}
     steps:
       - uses: actions/checkout@v7
 
@@ -188,6 +189,7 @@ jobs:
       - name: molecule test (${{ matrix.scenario }})
         env:
           SSH_CERTS_PART: ${{ matrix.part }}
+          SSH_CERTS_SECOND_STEP: ${{ matrix.second }}
         run: |
           set -o pipefail
           scripts/molecule.sh ${{ matrix.scenario }} 2>&1 | tee molecule-output.log
