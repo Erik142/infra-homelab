@@ -66,6 +66,11 @@
     # rootful API socket to already exist to grant this agent access to it.
     - role: wahlberger.homelab.beszel_agent
       tags: [beszel_agent]
+    # Ships the journal, host metrics and the router's syslog to Grafana Cloud. After
+    # notify_failure (OnFailure= hook) and podman (its presence adds the container label).
+    - role: wahlberger.homelab.alloy
+      tags: [alloy]
+      when: alloy_enabled | bool
     # Ensure this host's public DNS records exist before Caddy needs them.
     - role: wahlberger.homelab.cloudflare_dns
       tags: [cloudflare_dns]

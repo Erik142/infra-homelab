@@ -1,0 +1,78 @@
+---
+argument_specs:
+  main:
+    short_description: Grafana Alloy, native systemd service, shipping logs and host metrics to Grafana Cloud.
+    options:
+      alloy_enabled:
+        type: bool
+        required: false
+        description: Whether the host's playbook applies this role. Read by the playbook, not by the role.
+      alloy_version:
+        type: str
+        required: false
+        description: Exact RPM version to install and lock, without the release suffix.
+      alloy_journal_enabled:
+        type: bool
+        required: false
+        description: Ship the systemd journal.
+      alloy_metrics_enabled:
+        type: bool
+        required: false
+        description: Ship host metrics.
+      alloy_syslog_enabled:
+        type: bool
+        required: false
+        description: Receive the router's syslog on port 1514, TCP and UDP.
+      alloy_syslog_hostname:
+        type: str
+        required: false
+        description: The only host name in syslog messages that is kept as a label value.
+      alloy_containers_enabled:
+        type: str
+        # An unquoted YAML boolean reaches this check as "True" or "False".
+        choices: ["auto", "true", "false", "True", "False"]
+        required: false
+        description: When to add the container label to journal entries (auto, true or false).
+      alloy_journal_min_level:
+        type: str
+        choices: [emerg, alert, crit, error, warning, notice, info, debug]
+        required: false
+        description: Least severe journal level that is shipped.
+      alloy_drop_units:
+        type: list
+        elements: str
+        required: false
+        description: Exact names of systemd units whose journal entries are not shipped.
+      alloy_systemd_collector_enabled:
+        type: bool
+        required: false
+        description: Ship systemd unit states as metrics.
+      alloy_zfs_module_path:
+        type: path
+        required: false
+        description: Path whose existence enables the zfs collector.
+      alloy_ui_listen_address:
+        type: str
+        required: false
+        description: Address and port of Alloy's web UI, which has no login.
+      alloy_loki_url:
+        type: str
+        required: true
+        description: Loki push URL of the Grafana Cloud stack.
+      alloy_loki_username:
+        type: str
+        required: true
+        description: Loki instance ID.
+      alloy_prometheus_url:
+        type: str
+        required: true
+        description: Prometheus remote_write URL of the Grafana Cloud stack.
+      alloy_prometheus_username:
+        type: str
+        required: true
+        description: Prometheus instance ID.
+      alloy_token:
+        type: str
+        required: true
+        no_log: true
+        description: Grafana Cloud access policy token with the scopes logs:write and metrics:write.

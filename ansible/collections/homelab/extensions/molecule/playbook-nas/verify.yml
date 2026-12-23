@@ -92,3 +92,9 @@
           hush_recovery did not write a drop-in for:
           {{ nas_hush_dropins.results | selectattr('stat.exists', 'equalto', false) | map(attribute='item') | list }}
         quiet: true
+
+- name: Verify what Alloy does on the nas
+  ansible.builtin.import_playbook: verify-alloy.yml
+
+- name: Verify the published Alloy UI
+  ansible.builtin.import_playbook: verify-alloy-ui.yml

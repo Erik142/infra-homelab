@@ -60,3 +60,11 @@ vault_hush_resend_key: ""
 vault_hush_oidc_secret: ""
 # Reply secret for n8n's alert replies (phase 2b). Generate with: openssl rand -hex 32
 vault_hush_remediation_secret: ""
+
+# Grafana Cloud stack for the alloy role: push URLs, instance IDs and an access policy token
+# with the scopes logs:write and metrics:write. See roles/alloy/README.md.
+vault_alloy_loki_url: ""
+vault_alloy_loki_username: ""
+vault_alloy_prometheus_url: ""
+vault_alloy_prometheus_username: ""
+vault_alloy_token: ""

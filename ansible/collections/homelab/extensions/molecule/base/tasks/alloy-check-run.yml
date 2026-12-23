@@ -1,0 +1,21 @@
+---
+# Runs the alloy role with --check --diff as a separate ansible-playbook process.
+# A task-level `check_mode: true` would not set ansible_check_mode, and the diff output
+# of a role is only visible in a process's stdout.
+#
+# Input:  base_alloy_check_vars (dict of extra vars). Output: base_alloy_check.stdout.
+- name: Run the alloy role with --check --diff
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python | dirname }}/ansible-playbook"
+      - --inventory
+      - "{{ lookup('env', 'MOLECULE_INVENTORY_FILE') }}"
+      - --check
+      - --diff
+      - --extra-vars
+      - "{{ base_alloy_check_vars | to_json }}"
+      - "{{ lookup('env', 'MOLECULE_SCENARIO_DIRECTORY') }}/alloy-check.yml"
+  delegate_to: localhost
+  become: false
+  register: base_alloy_check
+  changed_when: false

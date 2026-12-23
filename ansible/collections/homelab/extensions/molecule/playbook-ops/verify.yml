@@ -42,3 +42,12 @@
       ansible.builtin.assert:
         that: ops_files.results | map(attribute='stat.exists') | select('equalto', false) | list | length == 0
         quiet: true
+
+- name: Verify the ops host has no Alloy while alloy_enabled is false
+  hosts: ops
+  gather_facts: false
+  become: true
+  tags: [molecule-verify]
+  tasks:
+    - name: Check that Alloy was not installed
+      ansible.builtin.import_tasks: ../stub/tasks/alloy-absent.yml

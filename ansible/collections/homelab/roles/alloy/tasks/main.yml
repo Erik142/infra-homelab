@@ -1,0 +1,25 @@
+---
+# Prints variable names only, never values. default('', true) also catches a variable without
+# a value (null), which would otherwise be written as the text "None".
+- name: Require all five Grafana Cloud credentials
+  ansible.builtin.assert:
+    that: alloy_empty_credentials | length == 0
+    fail_msg: >-
+      Empty: {{ alloy_empty_credentials | join(', ') }}. Set it in the host's Ansible
+      Vault file. See roles/alloy/README.md.
+    quiet: true
+  vars:
+    alloy_empty_credentials: >-
+      {{ {
+           'vault_alloy_loki_url': alloy_loki_url | default('', true),
+           'vault_alloy_loki_username': alloy_loki_username | default('', true),
+           'vault_alloy_prometheus_url': alloy_prometheus_url | default('', true),
+           'vault_alloy_prometheus_username': alloy_prometheus_username | default('', true),
+           'vault_alloy_token': alloy_token | default('', true),
+         } | dict2items | selectattr('value', 'match', '\s*$') | map(attribute='key') | list }}
+
+- name: Install Alloy
+  ansible.builtin.import_tasks: install.yml
+
+- name: Configure and start Alloy
+  ansible.builtin.import_tasks: configure.yml

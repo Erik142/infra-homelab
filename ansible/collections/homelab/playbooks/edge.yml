@@ -44,6 +44,11 @@
     # podman: needs the rootful API socket to exist.
     - role: wahlberger.homelab.beszel_agent
       tags: [beszel_agent]
+    # Ships the journal and host metrics to Grafana Cloud. After notify_failure (OnFailure=
+    # hook) and podman (its presence adds the container label).
+    - role: wahlberger.homelab.alloy
+      tags: [alloy]
+      when: alloy_enabled | bool
     # Route to the home LAN (uptime_kuma reaches nas/pi private IPs over it).
     - role: wahlberger.homelab.zerotier
       tags: [zerotier]

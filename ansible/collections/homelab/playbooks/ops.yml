@@ -45,6 +45,11 @@
     # After podman: needs its rootful API socket to grant this agent access.
     - role: wahlberger.homelab.beszel_agent
       tags: [beszel_agent]
+    # Ships the journal and host metrics to Grafana Cloud. After notify_failure (OnFailure=
+    # hook) and podman (its presence adds the container label).
+    - role: wahlberger.homelab.alloy
+      tags: [alloy]
+      when: alloy_enabled | bool
     # DNS records before Caddy needs them for the DNS-01 certificate.
     - role: wahlberger.homelab.cloudflare_dns
       tags: [cloudflare_dns]

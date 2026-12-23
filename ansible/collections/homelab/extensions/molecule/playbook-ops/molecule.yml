@@ -27,7 +27,9 @@ platforms:
 provisioner:
   name: ansible
   options:
-    tags: common,notify_failure,disk_space,ssh_authorized_keys,security,reboot_notify
+    # molecule-verify selects the Alloy plays of verify.yml: --tags applies to every playbook
+    # that molecule runs, so a play without a listed tag is skipped.
+    tags: common,notify_failure,disk_space,ssh_authorized_keys,security,reboot_notify,alloy,molecule-verify
     # Replaces molecule's default skip list, so keep molecule-notest and notest (container-only tasks).
     skip-tags: always,molecule-notest,notest
   playbooks:

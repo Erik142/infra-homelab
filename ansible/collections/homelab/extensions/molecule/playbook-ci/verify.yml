@@ -48,3 +48,12 @@
           - "'labels:' in (ci_config.content | b64decode)"
           - "'forgejo-runner:100000:65536' in (ci_subuid.content | b64decode)"
         quiet: true
+
+- name: Verify the ci host has no Alloy while alloy_enabled is false
+  hosts: ci
+  gather_facts: false
+  become: true
+  tags: [molecule-verify]
+  tasks:
+    - name: Check that Alloy was not installed
+      ansible.builtin.import_tasks: ../stub/tasks/alloy-absent.yml

@@ -1,0 +1,43 @@
+---
+# Runs the role with one bad input (base_alloy_bad: {input, value, message}). Every other
+# input is valid but differs from the converged state, so a role that got past its checks
+# would change a file.
+- name: Record the state before the refused run
+  ansible.builtin.include_tasks: alloy-state.yml
+
+- name: Remember the state before the refused run
+  ansible.builtin.set_fact:
+    base_alloy_state_before: "{{ base_alloy_state.stdout }}"
+    base_alloy_refusal: ""
+
+- name: Run the role with one bad input
+  block:
+    - name: Apply the role
+      ansible.builtin.include_role:
+        name: wahlberger.homelab.alloy
+      vars:
+        base_alloy_input: "{{ {base_alloy_bad.input: base_alloy_bad.value} }}"
+        alloy_loki_url: "{{ base_alloy_input.loki_url | default('http://127.0.0.1:1/loki') }}"
+        alloy_loki_username: "{{ base_alloy_input.loki_username | default('other-user') }}"
+        alloy_prometheus_url: "{{ base_alloy_input.prometheus_url | default('http://127.0.0.1:1/prom') }}"
+        alloy_prometheus_username: "{{ base_alloy_input.prometheus_username | default('other-user') }}"
+        alloy_token: "{{ base_alloy_input.token | default('other-token') }}"
+        alloy_containers_enabled: "{{ base_alloy_input.containers_enabled | default('auto') }}"
+        alloy_journal_min_level: "{{ base_alloy_input.journal_min_level | default('info') }}"
+        alloy_ui_listen_address: 127.0.0.1:12399
+  rescue:
+    - name: Remember the refusal
+      ansible.builtin.set_fact:
+        base_alloy_refusal: "{{ ansible_failed_result | to_json }}"
+
+- name: Record the state after the refused run
+  ansible.builtin.include_tasks: alloy-state.yml
+
+- name: "Assert the role changes nothing and refuses {{ base_alloy_bad.input }}"
+  ansible.builtin.assert:
+    that:
+      - base_alloy_refusal is search(base_alloy_bad.message)
+      - base_alloy_refusal is not search('other-token')
+      - base_alloy_state.stdout == base_alloy_state_before
+    fail_msg: "alloy_{{ base_alloy_bad.input }}: refusal was '{{ base_alloy_refusal }}', or the host changed"
+    quiet: true

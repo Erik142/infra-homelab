@@ -6,3 +6,9 @@ ansible_python_interpreter: /usr/bin/python3
 # as the container user.
 ansible_user: root
 ssh_authorized_keys_user: root
+# A host that has no Alloy credentials yet.
+vault_alloy_loki_url: ""
+vault_alloy_loki_username: ""
+vault_alloy_prometheus_url: ""
+vault_alloy_prometheus_username: ""
+vault_alloy_token: ""

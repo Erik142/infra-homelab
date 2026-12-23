@@ -25,6 +25,8 @@ roles:
     scenario: base
   restic_backup:
     scenario: base
+  alloy:
+    scenario: base
 
   # Covered: host playbook scenario (tags).
   forgejo_runner:

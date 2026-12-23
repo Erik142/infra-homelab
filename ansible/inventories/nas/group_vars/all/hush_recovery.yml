@@ -2,6 +2,7 @@
 # Long-running units on this host with OnFailure=notify-failure@%n.service. Read by
 # wahlberger.homelab.hush_recovery. Every such unit must be listed (see CLAUDE.md).
 hush_recovery_units:
+  - alloy.service
   - beszel-agent.service
   - caddy.service
   - forgejo.service

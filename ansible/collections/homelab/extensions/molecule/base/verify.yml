@@ -234,3 +234,12 @@
           - "'window-start=Sun 04:00' in (base_rebootmgr.content | b64decode)"
           - "'window-duration=1h' in (base_rebootmgr.content | b64decode)"
         quiet: true
+
+- name: Verify what the alloy role collects
+  ansible.builtin.import_playbook: verify-alloy-config.yml
+
+- name: Verify how the alloy role handles failures and hostile input
+  ansible.builtin.import_playbook: verify-alloy-failures.yml
+
+- name: Verify the alloy install, secrets and version lock
+  ansible.builtin.import_playbook: verify-alloy.yml

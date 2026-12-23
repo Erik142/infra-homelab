@@ -46,6 +46,11 @@ network-scoped DNS. Only services on a genuinely different host (like
 the edge host's Pocket ID/FreshRSS) should `ping` their public URL —
 see `services.yaml.j2` for both patterns side by side.
 
+`ping` is an ICMP ping of the host in that URL. A native service on the NAS itself
+(Alloy) uses `siteMonitor` instead, an HTTP request to
+`http://host.containers.internal:<port>`: the NAS answers a ping even when the
+service is down.
+
 ## `HOMEPAGE_ALLOWED_HOSTS`
 
 Homepage (a Next.js app) rejects requests for any host not in this
@@ -56,7 +61,7 @@ still correct.
 
 ## Verify Homepage's icon library before relying on icons
 
-`services.yaml.j2` doesn't set `icon:` per entry (left out deliberately —
+Most entries in `services.yaml.j2` have no `icon:` (left out deliberately —
 guessing filenames that don't exist in Homepage's bundled icon pack renders a
-broken image). Check [gethomepage.dev's icon docs](https://gethomepage.dev/configs/services/#icons)
+broken image). Alloy's `alloy.svg` was checked against the pack. Check [gethomepage.dev's icon docs](https://gethomepage.dev/configs/services/#icons)
 for exact available names if you want to add them.

@@ -45,6 +45,11 @@
       tags: [zerotier]
     - role: wahlberger.homelab.beszel_agent
       tags: [beszel_agent]
+    # Ships the journal and host metrics to Grafana Cloud. After notify_failure (OnFailure=
+    # hook) and podman (its presence adds the container label).
+    - role: wahlberger.homelab.alloy
+      tags: [alloy]
+      when: alloy_enabled | bool
     # Publishes ci.de.int.wahlberger.dev -> the ZeroTier address (vm_zt_ip).
     - role: wahlberger.homelab.cloudflare_dns
       tags: [cloudflare_dns]

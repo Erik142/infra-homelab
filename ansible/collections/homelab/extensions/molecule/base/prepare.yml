@@ -23,3 +23,36 @@
       retries: 10
       delay: 2
       until: base_nm_status.rc == 0
+
+    - name: Start the Grafana Cloud push stand-in
+      ansible.builtin.import_tasks: ../stub/tasks/push-standin.yml
+
+# A host without Alloy is only available before converge, so this check lives here.
+- name: Check mode on a host without Alloy
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Run the alloy role in check mode
+      ansible.builtin.include_tasks: tasks/alloy-check-run.yml
+      vars:
+        base_alloy_check_vars: {}
+
+    - name: Look for anything Alloy left behind  # noqa: command-instead-of-module
+      ansible.builtin.shell: |
+        set -o pipefail
+        rpm -q alloy
+        rpm -q gpg-pubkey --queryformat '%{SUMMARY}\n' | grep -i grafana
+        find /etc /usr/lib/systemd /usr/bin /var/lib -iname '*alloy*' -o -iname '*grafana*'
+        grep -s alloy /etc/zypp/locks
+      args:
+        executable: /bin/bash
+      register: base_alloy_leftovers
+      changed_when: false
+      failed_when: false
+
+    - name: Assert a check run leaves nothing behind
+      ansible.builtin.assert:
+        that:
+          - base_alloy_check.stdout is search('failed=0')
+          - base_alloy_leftovers.stdout_lines == ['package alloy is not installed']
