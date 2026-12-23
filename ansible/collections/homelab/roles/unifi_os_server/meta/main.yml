@@ -1,0 +1,16 @@
+---
+galaxy_info:
+  role_name: unifi_os_server
+  author: Erik Wahlberger
+  description: UniFi OS Server controller, running as a Podman Quadlet behind Caddy.
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: opensuse
+      versions:
+        - "all"
+  galaxy_tags:
+    - unifi
+    - podman
+
+dependencies: []

@@ -1,0 +1,46 @@
+[Unit]
+Description=UniFi OS Server controller
+After=network-online.target unifi-network.service unifi-host-guard.service
+Wants=network-online.target
+# Fail closed: no controller without the host guard.
+Requires=unifi-network.service unifi-host-guard.service
+# Emails ewahlberger@gmail.com via Resend after 5 consecutive failures —
+# see the notify_failure role.
+OnFailure=notify-failure@%n.service
+
+[Container]
+ContainerName=unifi-os-server
+Image={{ unifi_os_server_image }}
+# Own isolated network: this third-party image must not reach the other apps.
+Network=unifi.network
+# Only what devices need: inform, STUN, discovery (the image listens for it on
+# 10002). The web UI is not published; Caddy reaches :443 over unifi.network.
+PublishPort={{ unifi_os_server_system_ip }}:8080:8080
+PublishPort={{ unifi_os_server_system_ip }}:3478:3478/udp
+PublishPort={{ unifi_os_server_system_ip }}:10001:10002/udp
+# The image runs its own systemd. Its entrypoint is a script, so Podman does not
+# detect that: without --systemd=always it exits 255 at /sbin/init.
+PodmanArgs=--systemd=always --pids-limit=8192
+AddCapability=NET_RAW NET_ADMIN
+Tmpfs=/var/lib/journal:size=128m
+Tmpfs=/var/opt/unifi/tmp:size=64m
+Volume={{ unifi_os_server_data_dir }}/persistent:/persistent:Z
+Volume={{ unifi_os_server_data_dir }}/var-log:/var/log:Z
+Volume={{ unifi_os_server_data_dir }}/data:/data:Z
+Volume={{ unifi_os_server_data_dir }}/srv:/srv:Z
+Volume={{ unifi_os_server_data_dir }}/rabbitmq-ssl:/etc/rabbitmq/ssl:Z
+Environment=UOS_SYSTEM_IP={{ unifi_os_server_system_ip }}
+# The inner systemd needs far longer than the default 10 s to stop its databases.
+StopTimeout=120
+
+[Service]
+# About 1.5 GB idle; a leak must not starve the NAS.
+MemoryMax=4G
+# The first start may pull a ~2 GB image.
+TimeoutStartSec=900
+TimeoutStopSec=150
+SuccessExitStatus=143
+Restart=always
+
+[Install]
+WantedBy=default.target

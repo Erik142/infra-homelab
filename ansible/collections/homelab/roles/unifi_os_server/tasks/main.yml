@@ -1,0 +1,83 @@
+---
+- name: Validate the UniFi OS Server inputs
+  ansible.builtin.assert:
+    that:
+      - unifi_os_server_system_ip | default('', true) | trim | length > 0
+    fail_msg: >-
+      unifi_os_server_system_ip is empty. Set it to the host's LAN IPv4 in
+      group_vars. See roles/unifi_os_server/README.md.
+    quiet: true
+
+- name: Create the UniFi OS Server data directory
+  ansible.builtin.file:
+    path: "{{ unifi_os_server_data_dir }}"
+    state: directory
+    owner: root
+    group: root
+    # Holds the controller database and Wi-Fi passphrases.
+    mode: "0700"
+
+# Ownership and mode inside these belong to the container's own users (postgres,
+# unifi, rabbitmq, nginx), which its entrypoint sets; so only existence is managed.
+- name: Create the persistent directories  # noqa: risky-file-permissions
+  ansible.builtin.file:
+    path: "{{ unifi_os_server_data_dir }}/{{ item }}"
+    state: directory
+  loop:
+    - persistent
+    - var-log
+    - data
+    - srv
+    - rabbitmq-ssl
+
+- name: Install nftables
+  community.general.zypper:
+    name: nftables
+    state: present
+
+# The guard goes first, so the bridge never exists without it.
+- name: Render the UniFi host guard rules
+  ansible.builtin.template:
+    src: unifi-host-guard.nft.j2
+    dest: /etc/unifi-host-guard.nft
+    owner: root
+    group: root
+    mode: "0644"
+    validate: /usr/sbin/nft -c -f %s
+  notify: Reload the UniFi host guard
+
+- name: Deploy the UniFi host guard unit
+  ansible.builtin.template:
+    src: unifi-host-guard.service.j2
+    dest: /etc/systemd/system/unifi-host-guard.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload the UniFi host guard
+
+- name: Enable and start the UniFi host guard
+  ansible.builtin.systemd:
+    name: unifi-host-guard.service
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: not ansible_check_mode
+
+- name: Deploy the UniFi network Quadlet
+  ansible.builtin.template:
+    src: unifi.network.j2
+    dest: /etc/containers/systemd/unifi.network
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the UniFi network
+
+- name: Apply the guard and network changes before the container starts
+  ansible.builtin.meta: flush_handlers
+
+- name: Deploy the UniFi OS Server container
+  ansible.builtin.include_role:
+    name: container
+  vars:
+    container_name: unifi-os-server
+    container_quadlet_src: unifi-os-server.container.j2
