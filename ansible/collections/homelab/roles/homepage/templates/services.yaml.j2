@@ -56,6 +56,19 @@
         description: Workflow automation (editor, behind Pocket ID)
         # See the tandoor ping comment above. n8n shares caddy.network with homepage.
         ping: "http://n8n:5678"
+    - UniFi:
+        icon: unifi
+        href: "{{ unifi_os_server_url }}"
+        description: Network controller for the Wi-Fi access point
+        # See the tandoor ping comment above.
+        ping: "http://unifi-os-server:80"
+        # TODO: enable once a read-only local UniFi account exists; keep its
+        # credentials in Vault.
+        # widget:
+        #   type: unifi
+        #   url: https://unifi-os-server
+        #   username: <read-only user>
+        #   password: <from vault>
 
 - ops.de.wahlberger.dev:
     - Semaphore UI:

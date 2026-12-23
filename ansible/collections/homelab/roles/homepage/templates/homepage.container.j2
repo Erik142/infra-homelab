@@ -1,8 +1,10 @@
 [Unit]
 Description=Homepage dashboard
-After=network-online.target caddy-network.service
+After=network-online.target caddy-network.service{% for n in homepage_extra_networks %} {{ n | regex_replace('\\.network$', '') }}-network.service{% endfor %}
+
 Wants=network-online.target
-Requires=caddy-network.service
+Requires=caddy-network.service{% for n in homepage_extra_networks %} {{ n | regex_replace('\\.network$', '') }}-network.service{% endfor %}
+
 # Emails ewahlberger@gmail.com via Resend after 5 consecutive failures —
 # see the notify_failure role.
 OnFailure=notify-failure@%n.service
@@ -11,6 +13,9 @@ OnFailure=notify-failure@%n.service
 ContainerName=homepage
 Image={{ homepage_image }}
 Network=caddy.network
+{% for n in homepage_extra_networks %}
+Network={{ n }}
+{% endfor %}
 Volume={{ homepage_data_dir }}/config:/app/config:Z
 # Homepage (Next.js) refuses requests for hosts not in this list — REQUIRED
 # behind a reverse proxy with a custom domain, not optional hardening.

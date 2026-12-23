@@ -1,0 +1,16 @@
+---
+- name: Reload the UniFi host guard
+  ansible.builtin.systemd:
+    name: unifi-host-guard.service
+    state: reloaded
+    daemon_reload: true
+  when: not ansible_check_mode
+
+# Restarting the oneshot creates the network; units that require it (the
+# controller, Caddy, Homepage) are restarted with it.
+- name: Restart the UniFi network
+  ansible.builtin.systemd:
+    name: unifi-network.service
+    state: restarted
+    daemon_reload: true
+  when: not ansible_check_mode

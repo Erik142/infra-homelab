@@ -76,6 +76,10 @@
     - role: wahlberger.homelab.garage
       tags: [garage]
       when: garage_enabled | bool
+    # UniFi controller. Before caddy and homepage: it creates unifi.network,
+    # which both join. See roles/unifi_os_server/README.md.
+    - role: wahlberger.homelab.unifi_os_server
+      tags: [unifi_os_server]
     # Reverse proxy (creates the shared network) for tandoor/paperless-ngx/immich/forgejo.
     - role: wahlberger.homelab.caddy
       tags: [caddy]

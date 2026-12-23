@@ -92,6 +92,12 @@
       "description": "Caddy upgrades skipped for now (incl. the locally built caddy-cloudflare image)",
       "matchPackageNames": ["docker.io/library/caddy", "localhost/caddy-cloudflare"],
       "enabled": false
+    },
+    {
+      "description": "UniFi OS Server: controller database upgrades are one-way, merge by hand",
+      "matchPackageNames": ["ghcr.io/lemker/unifi-os-server"],
+      "groupName": null,
+      "automerge": false
     }
   ]
 }
