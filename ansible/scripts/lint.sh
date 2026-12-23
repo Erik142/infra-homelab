@@ -20,9 +20,11 @@ export ANSIBLE_VAULT_IDENTITY_LIST="lint@$dummy"
 if [ ! -d collections/ansible_collections/wahlberger/homelab ]; then
 	ansible-galaxy collection install -r requirements.yml -p collections --force
 fi
-# Always refresh the installed copy of the homelab collection: lint and the syntax
-# checks read it, and a stale copy (or a CI cache hit) would test old roles.
-ansible-galaxy collection install collections/homelab -p collections --force --no-deps >/dev/null
+
+# Always refresh the installed copy of the homelab collection: lint and the syntax checks
+# read it, and a stale copy (CI caches it, keyed on galaxy.yml and the requirements only)
+# would test old roles. Offline, no dependencies.
+ansible-galaxy collection install ./collections/homelab -p collections --force --no-deps >/dev/null
 
 yamllint -s collections/homelab
 ansible-lint collections/homelab

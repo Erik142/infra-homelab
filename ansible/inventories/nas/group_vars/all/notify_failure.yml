@@ -28,3 +28,4 @@ notify_failure_state_units_base:
   - restic-server.service
   - tandoor-db.service
   - tandoor.service
+  - unifi-os-server.service

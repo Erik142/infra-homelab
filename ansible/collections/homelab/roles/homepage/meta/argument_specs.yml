@@ -3,6 +3,11 @@ argument_specs:
   main:
     short_description: Homepage dashboard behind Caddy, linking services across playbooks.
     options:
+      homepage_extra_networks:
+        type: list
+        elements: str
+        required: false
+        description: Quadlet network units Homepage joins in addition to caddy.network.
       homepage_image:
         type: str
         required: false

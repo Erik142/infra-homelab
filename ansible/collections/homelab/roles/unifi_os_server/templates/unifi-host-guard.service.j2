@@ -1,0 +1,12 @@
+[Unit]
+Description=Block the UniFi network from host services
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/unifi-host-guard.nft
+ExecReload=/usr/sbin/nft -f /etc/unifi-host-guard.nft
+ExecStop=/usr/sbin/nft delete table inet unifi_guard
+
+[Install]
+WantedBy=multi-user.target
