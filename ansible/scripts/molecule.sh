@@ -21,6 +21,10 @@ fi
 repo=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo"
 
+# The playbook scenarios run the installed copy of the collection, which may be older
+# than the checkout (CI caches it, keyed on galaxy.yml and the requirements only).
+ansible-galaxy collection install ./collections/homelab -p collections --force --no-deps
+
 python3 scripts/molecule-inventory.py
 
 cd collections/homelab/extensions

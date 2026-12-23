@@ -1,0 +1,21 @@
+---
+argument_specs:
+  main:
+    short_description: UniFi OS Server controller behind Caddy.
+    options:
+      unifi_os_server_image:
+        type: str
+        required: false
+        description: Container image, pinned by tag and digest.
+      unifi_os_server_data_dir:
+        type: path
+        required: false
+        description: Host directory holding the container's persistent directories.
+      unifi_os_server_bridge:
+        type: str
+        required: false
+        description: Interface name of the UniFi bridge, matched by the host guard.
+      unifi_os_server_system_ip:
+        type: str
+        required: false
+        description: Host LAN IPv4 that devices inform to and the ports are bound to. Must not be empty.

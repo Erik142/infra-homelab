@@ -200,6 +200,16 @@ caddy_sites_base:
       }
   - host: www.de.int.wahlberger.dev
     upstream: "homepage:3000"
+  # UniFi OS Server serves self-signed HTTPS only; verification is skipped for
+  # this backend and no other.
+  - host: unifi.de.int.wahlberger.dev
+    body: |
+      reverse_proxy https://unifi-os-server:443 {
+        header_up Host {host}
+        transport http {
+          tls_insecure_skip_verify
+        }
+      }
   # Alloy's UI, a native service on the host (alloy role). It has no login, so only
   # the UI is published: not the reload, support, profiling, metrics and component endpoints.
   - host: alloy.de.int.wahlberger.dev
@@ -207,9 +217,9 @@ caddy_sites_base:
     extra: |
       @private path /-/reload /-/support /debug /debug/* /metrics /metrics/* /api/v0/component/*
       respond @private 404
-# Caddy joins the dedicated garage.network only while Garage is enabled (the
-# garage role creates the network unit and runs before caddy in the host playbook).
-caddy_extra_networks: "{{ ['garage.network'] if garage_enabled | bool else [] }}"
+# Caddy joins unifi.network, and garage.network while Garage is enabled (their
+# roles create the network units and run before caddy in the host playbook).
+caddy_extra_networks: "{{ ['unifi.network'] + (['garage.network'] if garage_enabled | bool else []) }}"
 # The existing sites above plus, only while garage_enabled is true, the one
 # S3 site of GS-FR-32 (body: O-6 of reqs/garage-sstate.md, GS-FR-129).
 caddy_sites: >-
@@ -344,6 +354,13 @@ alloy_token: "{{ vault_alloy_token | default('') }}"
 # Links the edge host's and this NAS's services. rpi-karlsruhe is
 # intentionally excluded — it's legacy, being retired.
 homepage_url: "https://www.de.int.wahlberger.dev"
+# The UniFi controller sits on its own isolated network (unifi_os_server role).
+homepage_extra_networks: ["unifi.network"]
+
+# --- UniFi OS Server (unifi_os_server role) ----------------------------------
+unifi_os_server_url: "https://unifi.de.int.wahlberger.dev"
+# The NAS's LAN address: devices inform to it, and the ports bind to it.
+unifi_os_server_system_ip: "10.10.0.100"
 
 # --- Samba --------------------------------------------------------------------
 # Matches the existing backup layout (server_backup/samba/Delat/) and the

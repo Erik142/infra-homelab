@@ -19,6 +19,10 @@ export ANSIBLE_VAULT_IDENTITY_LIST="lint@$dummy"
 
 if [ ! -d collections/ansible_collections/wahlberger/homelab ]; then
 	ansible-galaxy collection install -r requirements.yml -p collections --force
+else
+	# The installed copy may be older than the checkout (CI caches it, keyed on
+	# galaxy.yml and the requirements only), so reinstall it. Offline, no dependencies.
+	ansible-galaxy collection install ./collections/homelab -p collections --force --no-deps
 fi
 
 yamllint -s collections/homelab

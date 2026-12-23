@@ -89,6 +89,8 @@ roles:
     exclude: Podman containers; network Quadlet; OIDC
   tandoor:
     exclude: Podman containers; public URL
+  unifi_os_server:
+    exclude: Podman Quadlet running systemd; ~2 GB image; Caddy network
   uptime_kuma:
     exclude: Podman containers; oauth2-proxy; ZeroTier-routed monitoring
   # Covered: playbook-nas. Its pre and post tasks run through `always`, which the

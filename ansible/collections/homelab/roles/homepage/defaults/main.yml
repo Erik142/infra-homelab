@@ -28,3 +28,7 @@ homepage_hush_url: "https://hush.de.int.wahlberger.dev"
 # TrueNAS instance in Sweden (a separate physical host, not managed by any
 # playbook in this repo), reachable over ZeroTier.
 homepage_truenas_url: "https://truenas.boras.int.wahlberger.dev"
+
+# Extra Quadlet networks besides caddy.network (for example unifi.network), for
+# pinging backends that live on their own network.
+homepage_extra_networks: []

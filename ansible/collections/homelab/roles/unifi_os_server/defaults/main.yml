@@ -1,0 +1,18 @@
+---
+# Default variables for the `unifi_os_server` role.
+
+# Community repackage of Ubiquiti's UniFi OS Server, pinned by tag and index
+# digest. Renovate opens PRs for it but never auto-merges them (renovate.json):
+# upgrades of the controller database are one-way. See README.md.
+unifi_os_server_image: "ghcr.io/lemker/unifi-os-server:v2.0.0@sha256:1c0c348bc71238a338c19c096723fdf8f1368fa28eb4aebadca6077551ff229d"
+
+# Holds every persistent directory of the container. Below /mnt/containers so
+# btrbk snapshots it.
+unifi_os_server_data_dir: /mnt/containers/unifi
+
+# REQUIRED: the host's LAN IPv4. Devices are told to inform to it
+# (UOS_SYSTEM_IP), and the published ports are bound to it only.
+unifi_os_server_system_ip: ""
+
+# Interface name of the UniFi bridge (1-15 characters).
+unifi_os_server_bridge: br-unifi

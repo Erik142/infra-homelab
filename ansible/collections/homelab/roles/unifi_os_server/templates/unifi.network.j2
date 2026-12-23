@@ -1,0 +1,14 @@
+[Unit]
+Description=UniFi OS Server network
+
+[Network]
+# Named (not systemd-unifi) with a fixed bridge interface: the nftables guard
+# matches on it, which the container cannot spoof.
+NetworkName=unifi
+PodmanArgs=--interface-name={{ unifi_os_server_bridge }}
+Driver=bridge
+DNS=1.1.1.1
+DNS=8.8.8.8
+# No traffic between this network and any other Podman network. Caddy and
+# Homepage join it themselves.
+Options=isolate=strict

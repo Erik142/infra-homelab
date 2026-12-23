@@ -1,0 +1,16 @@
+#!/usr/sbin/nft -f
+# Deployed by Ansible (roles/unifi_os_server). Keeps the UniFi network away from
+# services on the host. netavark puts Podman subnets in firewalld's trusted
+# zone, so a zone rule cannot do this; a drop in any base chain is final.
+# Own table (inet: IPv4 and IPv6), reloaded atomically.
+table inet unifi_guard
+delete table inet unifi_guard
+table inet unifi_guard {
+    chain input {
+        type filter hook input priority filter - 10; policy accept;
+        iifname != "{{ unifi_os_server_bridge }}" accept
+        ct state established,related accept
+        meta l4proto { tcp, udp } th dport 53 accept
+        drop
+    }
+}
