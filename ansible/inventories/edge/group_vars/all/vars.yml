@@ -53,6 +53,15 @@ beszel_agent_hub_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKz/U0NWhnhm19QvVrNu6
 beszel_agent_account_uid: 999
 beszel_agent_account_gid: 989
 
+# --- Alloy (logs and metrics to Grafana Cloud) ----------------------------------
+# Role defaults otherwise: no syslog receiver, and the UI on 127.0.0.1 only.
+alloy_enabled: true
+alloy_loki_url: "{{ vault_alloy_loki_url | default('') }}"
+alloy_loki_username: "{{ vault_alloy_loki_username | default('') }}"
+alloy_prometheus_url: "{{ vault_alloy_prometheus_url | default('') }}"
+alloy_prometheus_username: "{{ vault_alloy_prometheus_username | default('') }}"
+alloy_token: "{{ vault_alloy_token | default('') }}"
+
 # --- DNS (cloudflare_dns role) ----------------------------------------------
 # pinned: the public IPv4 of the host (the same address as the former cloud host, cloud.wahlberger.dev). The
 # role default would use the interface address.
@@ -133,6 +142,7 @@ notify_failure_hush_source: hooks-cloud
 notify_failure_hush_token: "{{ vault_hush_source_hooks_cloud | default('') }}"
 # pinned: units that were watched on the live host. The role default lists the NAS units.
 notify_failure_state_units:
+  - alloy.service
   - beszel-agent.service
   - beszel-hub.service
   - caddy.service

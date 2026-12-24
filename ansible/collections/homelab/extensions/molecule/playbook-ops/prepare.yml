@@ -26,3 +26,6 @@
       retries: 10
       delay: 2
       until: base_nm_status.rc == 0
+
+- name: Prepare the stand-ins for Alloy
+  ansible.builtin.import_playbook: ../stub/prepare-alloy.yml

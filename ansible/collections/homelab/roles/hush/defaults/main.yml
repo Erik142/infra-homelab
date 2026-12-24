@@ -191,9 +191,9 @@ hush_config:
       # grace: was absent in v1 (used rules.grace); kept at 5m explicitly (see brief).
       grace: 5m
       services:
-        hush: {aliases: [Hush]}
+        hush: {}
         caddy: {always_notify: true}
-        semaphore: {aliases: [Semaphore]}
+        semaphore: {}
         restic-backup: {}
     edge.de.wahlberger.dev:
       # Kuma service monitors report under their URL host (Pocket ID, FreshRSS).
@@ -204,7 +204,7 @@ hush_config:
       services:
         pocket-id: {always_notify: true, aliases: [Pocket ID]}
         uptime-kuma: {}
-        freshrss: {aliases: [FreshRSS]}
+        freshrss: {}
         restic-backup: {}
     nas.de.int.wahlberger.dev:
       # Kuma service monitors report under their URL host (Paperless NGX, Immich, Tandoor).
@@ -215,9 +215,9 @@ hush_config:
       services:
         btrfs-scrub: {always_notify: true}
         samba: {aliases: [smb]}
-        tandoor: {aliases: [Tandoor]}
+        tandoor: {}
         paperless: {aliases: [Paperless NGX]}
-        immich: {aliases: [Immich]}
+        immich: {}
         homepage: {}
     # TrueNAS SCALE at Boras. Its alerts name the host brasseserver; its Kuma monitor
     # reports under the URL host, so both names are aliases of this host.

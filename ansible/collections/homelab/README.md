@@ -39,7 +39,8 @@ order in `playbooks/nas.yml` follows the dependencies between roles:
 - `caddy` creates `caddy.network`. Services that join it come after it.
 - `garage` creates `garage.network` before `caddy` joins it.
 - `alloy` runs after `notify_failure` and `podman`: its unit hooks into the first, and it
-  checks whether the second is installed. A host opts in with `alloy_enabled`.
+  checks whether the second is installed. A host opts in with `alloy_enabled`;
+  all four hosts do.
 - `forgejo` runs before `lab_grab`, which pulls its image from the Forgejo registry.
 - `hush_recovery` runs last, so every unit it lists exists.
 

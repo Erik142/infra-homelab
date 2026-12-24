@@ -1,0 +1,60 @@
+---
+# What hush_recovery needs in a container: an API that takes its posts, and the units it
+# restarts. Imported by the prepare step of every scenario that runs hush_recovery.
+#
+# The units are oneshots that do nothing. A role that runs in the scenario overwrites its
+# stand-in. alloy.service gets none: a stand-in would mask the packaged unit.
+- name: Install the Hush API stand-in
+  ansible.builtin.copy:
+    src: ../hush_mock.py
+    dest: /usr/local/bin/hush-mock.py
+    mode: "0755"
+
+- name: Describe the Hush API stand-in as a unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/hush-mock.service
+    content: |
+      [Unit]
+      Description=Hush API stand-in for molecule
+
+      [Service]
+      ExecStart=/usr/bin/python3 /usr/local/bin/hush-mock.py
+      Restart=always
+
+      [Install]
+      WantedBy=multi-user.target
+    mode: "0644"
+
+- name: Start the Hush API stand-in
+  ansible.builtin.systemd:
+    name: hush-mock
+    state: started
+    enabled: true
+    daemon_reload: true
+
+- name: Wait until the Hush API stand-in answers
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: 8099
+    timeout: 30
+
+- name: Create a stand-in oneshot for every listed unit
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item }}"
+    content: |
+      [Unit]
+      Description=molecule stand-in for {{ item }}
+
+      [Service]
+      Type=oneshot
+      ExecStart=/bin/true
+      RemainAfterExit=yes
+
+      [Install]
+      WantedBy=multi-user.target
+    mode: "0644"
+  loop: "{{ hush_recovery_units | difference(['alloy.service']) }}"
+
+- name: Reload systemd with the stand-in units
+  ansible.builtin.systemd:
+    daemon_reload: true

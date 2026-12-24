@@ -94,7 +94,7 @@ roles:
   uptime_kuma:
     exclude: Podman containers; oauth2-proxy; ZeroTier-routed monitoring
   # Covered: playbook-nas. Its pre and post tasks run through `always`, which the
-  # scenario does not skip; the Hush API is a local stand-in (files/hush_mock.py).
+  # scenario does not skip; the Hush API is a local stand-in (stub/hush_mock.py).
   hush_maintenance:
     scenario: playbook-nas
     via: always

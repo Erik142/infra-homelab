@@ -51,13 +51,14 @@ loki.relabel "journal" {
 		target_label  = "level"
 	}
 
-	// Names that are new on every run: libpod scopes, Podman healthchecks and login
-	// sessions. One label value each would create a new Loki stream every time.
+	// Names that are new on every run: libpod scopes, Podman healthchecks, login
+	// sessions and systemd-run units. One label value each would create a new Loki stream every time.
 	rule {
 		source_labels = ["unit"]
 		regex         = {{ [
 	'libpod-(conmon-)?[0-9a-f]{64}\.scope',
-	'[0-9a-f]{64}(-[0-9a-f]+)?\.(service|timer)',
+	'(libpod-healthcheck-)?[0-9a-f]{64}(-[0-9a-f]+)?\.(service|timer)',
+	'run-[pru][0-9a-f]+(-i[0-9]+)?\.(scope|service|timer)',
 	'session-c?[0-9]+\.scope',
 ] | join('|') | to_json }}
 		target_label  = "unit"

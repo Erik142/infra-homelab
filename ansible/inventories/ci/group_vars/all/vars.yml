@@ -96,6 +96,15 @@ beszel_agent_port: 45876
 # Beszel hub public key (not secret): same hub as the ops host.
 beszel_agent_hub_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKz/U0NWhnhm19QvVrNu6sVuXiEPVdoPCrGMC8MzTNdH"
 
+# --- Alloy (logs and metrics to Grafana Cloud) ----------------------------------
+# Role defaults otherwise: no syslog receiver, and the UI on 127.0.0.1 only.
+alloy_enabled: true
+alloy_loki_url: "{{ vault_alloy_loki_url | default('') }}"
+alloy_loki_username: "{{ vault_alloy_loki_username | default('') }}"
+alloy_prometheus_url: "{{ vault_alloy_prometheus_url | default('') }}"
+alloy_prometheus_username: "{{ vault_alloy_prometheus_username | default('') }}"
+alloy_token: "{{ vault_alloy_token | default('') }}"
+
 # --- Forgejo runner ----------------------------------------------------------------
 forgejo_runner_registration_token: "{{ vault_forgejo_runner_registration_token | default('') }}"
 # Empty: system trust store. Set to the NAS CA bundle path if the chain is private.
@@ -130,5 +139,6 @@ hush_maintenance_host_names:
 
 # --- Failure reporting: units hush-unit-state reports every 5 minutes ----------
 notify_failure_state_units:
+  - alloy.service
   - beszel-agent.service
   - ssh-login-notify.service

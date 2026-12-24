@@ -22,7 +22,8 @@ Per-run names become the fixed value `transient`. Every other name passes unchan
 | Class | Label | Regex |
 |---|---|---|
 | libpod scope | `unit` | `^libpod-(conmon-)?[0-9a-f]{64}\.scope$` |
-| Podman healthcheck unit | `unit` | `^[0-9a-f]{64}(-[0-9a-f]+)?\.(service\|timer)$` |
+| Podman healthcheck unit | `unit` | `^(libpod-healthcheck-)?[0-9a-f]{64}(-[0-9a-f]+)?\.(service\|timer)$` |
+| `systemd-run` unit | `unit` | `^run-[pru][0-9a-f]+(-i[0-9]+)?\.(scope\|service\|timer)$` |
 | Session scope | `unit` | `^session-c?[0-9]+\.scope$` |
 | CI job container | `container` | `^(FORGEJO\|GITEA)-ACTIONS-TASK-.*$` |
 

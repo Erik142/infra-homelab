@@ -44,6 +44,8 @@
           - base_alloy_labels.conmon == transient_unit
           - base_alloy_labels.healthcheck == transient_unit
           - base_alloy_labels.session == transient_unit
+          - base_alloy_labels['named-healthcheck'] == transient_unit
+          - base_alloy_labels.run == transient_unit
           - "base_alloy_labels.job == base_alloy_common | combine({'unit': 'molecule-kept.service', 'level': 'info', 'container': 'transient'})"
           - "base_alloy_labels.caddy == base_alloy_common | combine({'unit': 'caddy.service', 'level': 'info', 'container': 'caddy'})"
       vars:

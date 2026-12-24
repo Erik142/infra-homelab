@@ -43,11 +43,5 @@
         that: edge_files.results | map(attribute='stat.exists') | select('equalto', false) | list | length == 0
         quiet: true
 
-- name: Verify the edge host has no Alloy while alloy_enabled is false
-  hosts: edge
-  gather_facts: false
-  become: true
-  tags: [molecule-verify]
-  tasks:
-    - name: Check that Alloy was not installed
-      ansible.builtin.import_tasks: ../stub/tasks/alloy-absent.yml
+- name: Verify Alloy on edge
+  ansible.builtin.import_playbook: ../stub/verify-alloy.yml

@@ -53,6 +53,8 @@ def main(marker):
     write_line(marker, "conmon", f"libpod-conmon-{ID}.scope", "--scope")
     write_line(marker, "healthcheck", f"{ID}-1f2e.service", "--wait")
     write_line(marker, "session", "session-c99.scope", "--scope")
+    write_line(marker, "named-healthcheck", f"libpod-healthcheck-{ID}-1f2e.service", "--wait")
+    write_line(marker, "run", "run-p2589-i4657.scope", "--scope")
 
     container = {"PRIORITY": 6, "CONTAINER_ID": ID[:12], "CONTAINER_ID_FULL": ID, "REQUEST_ID": "r-1"}
     job = "FORGEJO-ACTIONS-TASK-42_WORKFLOW-ci_JOB-lint"

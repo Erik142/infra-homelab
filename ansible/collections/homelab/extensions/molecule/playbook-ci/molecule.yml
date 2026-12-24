@@ -3,7 +3,7 @@
 # Run with the runner from ansible/:  scripts/molecule.sh playbook-ci
 # forgejo_runner runs render-only here (forgejo_runner_skip_runtime, set in
 # inventory/host_vars). Skipped: zerotier, podman, beszel_agent, cloudflare_dns,
-# firewall, hush_recovery and the always-tagged hush maintenance window.
+# firewall and the always-tagged hush maintenance window.
 dependency:
   name: galaxy
   options:
@@ -15,9 +15,8 @@ platforms:
     image: homelab-molecule:tumbleweed
     pre_build_image: true
     privileged: true
-    cgroupns_mode: host
-    volumes:
-      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    # Its own cgroup tree: journald ignores Alloy's LogFilterPatterns otherwise (see base).
+    cgroupns_mode: private
     tmpfs:
       - /run
       - /run/lock
@@ -27,9 +26,11 @@ platforms:
 provisioner:
   name: ansible
   options:
-    # molecule-verify selects the Alloy plays of verify.yml: --tags applies to every playbook
-    # that molecule runs, so a play without a listed tag is skipped.
-    tags: common,netcup_network,notify_failure,disk_space,ssh_authorized_keys,security,reboot_notify,forgejo_runner,alloy,molecule-verify
+    # molecule-prepare and molecule-verify select the Alloy plays of prepare.yml and verify.yml:
+    # --tags applies to every playbook that molecule runs, so a play without a listed tag is
+    # skipped.
+    tags: "common,netcup_network,notify_failure,disk_space,ssh_authorized_keys,security,reboot_notify,forgejo_runner,\
+      alloy,hush_recovery,molecule-prepare,molecule-verify"
     # Replaces molecule's default skip list, so keep molecule-notest and notest (container-only tasks).
     skip-tags: always,molecule-notest,notest
   playbooks:
