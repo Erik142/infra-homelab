@@ -6,3 +6,19 @@
 # or `ecdsa-sha2-` cannot be mistaken for the key type.
 ssh_authorized_keys_body_regex: '^(?:(?:[^\s"]|"[^"]*")+\s+)?(?:ssh-\S+|ecdsa-sha2-\S+|sk-\S+)\s+(\S+)'
 ssh_authorized_keys_comment_regex: '^(?:(?:[^\s"]|"[^"]*")+\s+)?(?:ssh-\S+|ecdsa-sha2-\S+|sk-\S+)\s+\S+\s*(.*)$'
+
+# A break-glass key is a bare Ed25519 line: no options (it must work from any
+# source), a 32-byte key body (68 base64 characters), comment optional (FR-31).
+# scripts/tests/test_break_glass_inventory.py uses the same pattern.
+ssh_authorized_keys_break_glass_regex: '^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}(?: \S.*)?$'
+
+# What the run applies. The retirement flag moves the static keys from the
+# authorized side to the revoked side (FR-33, FR-34); the break-glass key is
+# always authorized.
+ssh_authorized_keys_retired: "{{ ssh_authorized_keys_retire_static_keys | bool }}"
+ssh_authorized_keys_present: >-
+  {{ [ssh_authorized_keys_break_glass_key]
+     + ([] if ssh_authorized_keys_retired else ssh_authorized_keys_list) }}
+ssh_authorized_keys_absent: >-
+  {{ ssh_authorized_keys_revoked
+     + (ssh_authorized_keys_list if ssh_authorized_keys_retired else []) }}

@@ -12,6 +12,10 @@
 # --- Connection -------------------------------------------------------------
 # SSH login user. Privilege escalation (become) is turned on in the host playbook.
 ansible_user: erikwahlberger
+# Strict host key checking for every run, Semaphore's included: Semaphore exports
+# ANSIBLE_HOST_KEY_CHECKING=False, and this connection variable outranks it, so Ansible
+# does not pass -o StrictHostKeyChecking=no (reqs/ssh-certificates-step-ca.md FR-18).
+ansible_host_key_checking: true
 
 # Proxy design: primary only (Caddy on host networking, Semaphore published on
 # 127.0.0.1). The bridge fallback is not carried over to the collection.

@@ -5,6 +5,10 @@
 
 # --- Connection -------------------------------------------------------------
 ansible_user: erikwahlberger
+# Strict host key checking for every run, Semaphore's included: Semaphore exports
+# ANSIBLE_HOST_KEY_CHECKING=False, and this connection variable outranks it, so Ansible
+# does not pass -o StrictHostKeyChecking=no (reqs/ssh-certificates-step-ca.md FR-18).
+ansible_host_key_checking: true
 
 # --- SSH access (ssh_authorized_keys role) ----------------------------------
 # Personal key and the ops Semaphore automation key (from= restricted to ops). The

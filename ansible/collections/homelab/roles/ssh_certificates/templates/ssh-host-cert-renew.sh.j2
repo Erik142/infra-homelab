@@ -1,0 +1,39 @@
+#!/bin/sh
+# {{ ansible_managed }}
+# Renews this host's SSH host certificate through step-ca's SSHPOP provisioner when less
+# than {{ ssh_certificates_renew_before_hours }} h of validity remain (FR-28), then reloads sshd so new
+# connections get it (FR-30). Any failure exits non-zero: the unit's OnFailure= sends
+# the failure mail (FR-29). Run by {{ ssh_certificates_renewal_unit }}.service.
+set -eu
+cert={{ ssh_certificates_host_certificate_file | quote }}
+key={{ ssh_certificates_host_key_file | quote }}
+
+status=0
+step ssh needs-renewal "$cert" --expires-in {{ ssh_certificates_renew_before_hours }}h || status=$?
+case $status in
+0) ;;
+1)
+	echo "Host certificate valid for more than {{ ssh_certificates_renew_before_hours }} h; not renewed."
+	exit 0
+	;;
+*)
+	echo "Cannot read $cert (step ssh needs-renewal exit $status). Reissue it from the" \
+		"workstation: --tags ssh_certificates,ssh_host_cert_bootstrap" >&2
+	exit 1
+	;;
+esac
+
+# Renew into a new file next to the certificate, check it, then replace the certificate
+# in one rename, so sshd never reads a half-written file.
+new=$(mktemp "$cert.XXXXXX")
+trap 'rm -f "$new"' EXIT
+step ssh renew "$cert" "$key" --out "$new" --force \
+	--ca-url {{ ssh_certificates_ca_url | quote }} --root {{ ssh_certificates_ca_root_file | quote }}
+if ! ssh-keygen -L -f "$new" | grep -q 'Type: ssh-ed25519-cert-v01@openssh.com host certificate'; then
+	echo "The renewed certificate is not an Ed25519 host certificate; $cert kept." >&2
+	exit 1
+fi
+chmod 0644 "$new"
+mv -f "$new" "$cert"
+systemctl reload sshd.service
+echo "Host certificate renewed: serial $(ssh-keygen -L -f "$cert" | sed -n 's/^ *Serial: //p')."

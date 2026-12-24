@@ -1,0 +1,15 @@
+---
+# Stop the drill CA of drill-ca-start.yml and delete its copy of the data. Variable: dca_name.
+- name: Stop the drill CA ({{ dca_name }})
+  ansible.builtin.systemd:
+    name: "molecule-drill-{{ dca_name }}.service"
+    state: stopped
+  failed_when: false
+
+- name: Remove the drill CA's files ({{ dca_name }})
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "/var/lib/molecule-drill-{{ dca_name }}"
+    - "/etc/systemd/system/molecule-drill-{{ dca_name }}.service"

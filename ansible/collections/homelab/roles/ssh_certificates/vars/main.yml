@@ -1,0 +1,69 @@
+---
+# Fixed patterns of the input checks (not meant to be overridden). Each is matched from
+# the start of the value and ends with \Z, so a trailing newline does not slip through.
+
+# One OpenSSH public key line, no options, no certificate: a user CA key.
+ssh_certificates_ca_key_regex: "^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\\.com|\
+  sk-ecdsa-sha2-nistp256@openssh\\.com) [A-Za-z0-9+/]+={0,3}( [^\\r\\n]*)?\\Z"
+
+# One sshd from= pattern element: an IPv4 or IPv6 address, optionally with a prefix
+# length. No host names, no negation, no commas (each would change what from= means).
+ssh_certificates_source_regex: "^((((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\
+  (/(3[0-2]|[12]?[0-9]))?)|([0-9A-Fa-f:]*:[0-9A-Fa-f:]*(/(12[0-8]|1[01][0-9]|[1-9]?[0-9]))?))\\Z"
+
+# One line of an ssh-keygen KRL specification (ssh-keygen(1), KEY REVOCATION LISTS).
+ssh_certificates_revoked_regex: "^(serial: ?[0-9]+(-[0-9]+)?|id: ?[^\\s][^\\r\\n]*|sha256: ?[A-Za-z0-9+/=:]+|\
+  (key: ?)?(ssh|ecdsa|sk)-[a-z0-9@.-]+ [A-Za-z0-9+/]+={0,3}( [^\\r\\n]*)?)\\Z"
+
+# Keys ssh_certificates_revoked must never name (L1): the host's break-glass key (the
+# ssh_authorized_keys role's input) and the active user CA key (shared contract).
+# Revoking either locks the owner out: no break-glass login, no certificate login. The
+# trust tasks refuse the run before any change when an entry names one of them, as a
+# key line, a `key:` line or a SHA256 fingerprint (`sha256:` form).
+ssh_certificates_never_revoked_keys: >-
+  {{ [ssh_authorized_keys_break_glass_key | default(''), ssh_ca_user_ca_key_active | default('')]
+     | map('trim') | select | list }}
+
+# Account and principal names.
+ssh_certificates_name_regex: '^[A-Za-z0-9._@-]+\Z'
+
+# SHA-256 fingerprint of the CA root: 64 lowercase hex digits (step's format).
+ssh_certificates_fingerprint_regex: '^[0-9a-f]{64}\Z'
+
+# What the rollback removes (FR-35), after the drop-in and the sshd reload.
+ssh_certificates_rollback_paths:
+  - "{{ ssh_certificates_user_ca_keys_file }}"
+  - "{{ ssh_certificates_principals_dir }}"
+  - "{{ ssh_certificates_krl_file }}"
+  - "{{ ssh_certificates_krl_spec_file }}"
+  - "{{ ssh_certificates_host_certificate_file }}"
+  - "{{ ssh_certificates_ca_root_file }}"
+
+# --- Host certificates (spec values, NFR-01, BR-12) --------------------------------
+# Renewed, or reissued by the bootstrap, when less than this is left: 10 d. With 30 d
+# certificates, a host keeps a valid one through a CA outage of 20 d (NFR-02).
+ssh_certificates_renew_before_hours: 240
+# Bootstrap validity: 30 d, the host bootstrap provisioner's maximum (FR-56). SSHPOP
+# renewal keeps the window length.
+ssh_certificates_host_cert_validity: 720h
+# Name of the host bootstrap provisioner in the step_ca role's ca.json.
+ssh_certificates_bootstrap_provisioner: host-bootstrap
+
+# The daily renewal: a oneshot service and its timer, and the script the service runs.
+ssh_certificates_renewal_unit: ssh-host-cert-renew
+ssh_certificates_renewal_script: /usr/local/libexec/ssh-host-cert-renew
+ssh_certificates_renewal_files:
+  - "/etc/systemd/system/{{ ssh_certificates_renewal_unit }}.service"
+  - "/etc/systemd/system/{{ ssh_certificates_renewal_unit }}.timer"
+  - "{{ ssh_certificates_renewal_script }}"
+
+# The bootstrap provisioner password: the test override if one is set, else `op read`
+# of the 1Password reference on the controller. A role var, not a default: declared
+# role options are templated when the role starts, and this lookup must only run when a
+# certificate is issued (a valid certificate, --check and Semaphore never call `op`).
+# Every reference runs the lookup again: host_cert_bootstrap.yml reads it once per host
+# into the fact ssh_certificates_bs_password (no_log).
+ssh_certificates_bootstrap_secret: >-
+  {{ ssh_certificates_bootstrap_password if ssh_certificates_bootstrap_password is defined
+     else (lookup('ansible.builtin.pipe', 'op read --no-newline ' ~ (ssh_certificates_bootstrap_password_ref | quote))
+           if ssh_certificates_bootstrap_password_ref | length > 0 else '') }}

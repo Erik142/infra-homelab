@@ -34,6 +34,12 @@
     # Harden the host before anything else listens on the network.
     - role: wahlberger.homelab.security
       tags: [security]
+    # SSH certificate trust (off until ssh_certificates_enabled). After security: it
+    # needs the hardened sshd_config with the drop-in Include at its end. The host
+    # certificate bootstrap inside is tagged never,ssh_host_cert_bootstrap
+    # (workstation only; Semaphore templates skip it).
+    - role: wahlberger.homelab.ssh_certificates
+      tags: [ssh_certificates]
     # After notify_failure (reuses its Resend credentials). security's own
     # request-reboot-if-needed.sh calls this role's reboot-notify.sh
     # directly (see roles/reboot_notify/README.md) — order between the two
@@ -118,6 +124,11 @@
     # Dashboard linking this NAS's and the edge host's services.
     - role: wahlberger.homelab.homepage
       tags: [homepage]
+    # step-ca, the SSH certificate authority (off until step_ca_enabled). After
+    # firewall and podman: host networking gated by rich rules, like restic_server.
+    # Workstation only: Semaphore templates skip the step_ca tag (FR-19).
+    - role: wahlberger.homelab.step_ca
+      tags: [step_ca]
     # restic REST server for the edge host's backups (host networking,
     # gated by the firewall role's rich rules). After firewall, podman and
     # storage (needs /mnt/data mounted). Gated with the backup disk: its

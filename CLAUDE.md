@@ -16,7 +16,8 @@ README (`collections/homelab/README.md`) and the inventory's `group_vars`.
   secrets, non-secret settings). Hosts: `nas`, `ops`, `ci`, `edge`.
 - `ansible.cfg`, `requirements.yml`, `.vault_pass.sh`, `.vault_pass_nas.sh`,
   `.vault_pass_ops.sh`, `.vault_pass_ci.sh`, `.vault_pass_edge.sh`: shared config at
-  the root. Vault ids: `ci`, `ops` and `edge` have their own password script
+  the root. `.vault_pass_ca.sh` (step-ca secrets, id `ca`) is not in `ansible.cfg`; pass
+  it with `--vault-id`. Vault ids: `ci`, `ops` and `edge` have their own password script
   (`vault_identity_list`); unlabelled files use `.vault_pass.sh` (the NAS password).
 - `scripts/`: `lint.sh` (lint and syntax checks), `molecule.sh` (one molecule
   scenario), `molecule-inventory.py` (renders the real non-secret group_vars for the

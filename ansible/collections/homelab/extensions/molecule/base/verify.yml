@@ -3,8 +3,8 @@
 # Ported from the ops scenario (git 154bb1d^): the sshd policy and its guards, the
 # weekly update timer and rebootmgr settings, plus the ssh-key, NetworkManager and
 # notify/disk-space wiring. Not ported: fail2ban live jail, login-email and PAM login
-# tests (need a live sshd login path and firewall), and the ssh_authorized_keys T-04
-# block (covered by the role's own idempotence in converge).
+# tests (need a live sshd login path and firewall). The break-glass key and the
+# retirement flag (ssh-certificates T-04, FR-31..34) have their own plays at the end.
 - name: Verify the base roles
   hosts: all
   gather_facts: false
@@ -234,6 +234,295 @@
           - "'window-start=Sun 04:00' in (base_rebootmgr.content | b64decode)"
           - "'window-duration=1h' in (base_rebootmgr.content | b64decode)"
         quiet: true
+
+# ssh-certificates T-04 (FR-31..34). Keys come from molecule.yml: one plain static key,
+# one from= restricted static key (the Semaphore pattern) and the break-glass key.
+- name: Verify static keys stay until the flag (test_static_keys_kept_until_flag, FR-31, FR-33)
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Read authorized_keys after converge (retirement flag false)
+      ansible.builtin.slurp:
+        src: /root/.ssh/authorized_keys
+      register: base_bg_kept
+
+    - name: Assert both static keys and exactly one break-glass key are authorized
+      vars:
+        base_bg_lines: "{{ (base_bg_kept.content | b64decode).splitlines() }}"
+      ansible.builtin.assert:
+        that:
+          - base_bg_lines | select('search', 'molecule-test$') | list | length == 1
+          - base_bg_lines | select('match', '^from="10.0.0.0/8" ssh-ed25519 .* molecule-automation$') | list | length == 1
+          - base_bg_lines | select('search', 'molecule-break-glass-base-bg-never-used$') | list | length == 1
+        fail_msg: "a static key or the break-glass key is missing while the retirement flag is false"
+        quiet: true
+
+- name: Verify a missing break-glass key fails early (test_missing_break_glass_fails_early, FR-32)
+  hosts: all
+  gather_facts: false
+  become: true
+  vars:
+    # A run that did not fail early would add this key and remove the static keys.
+    base_bg_extra_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPJcobDj6u+trpOsTlJ03qiFMAT3NKhHxxzTXtSte9hb molecule-extra"
+    base_bg_failures: []
+  tasks:
+    # Pinned as a fact: a lazy var would refer to ssh_authorized_keys_list, which the
+    # cases below override with this very list (recursive template).
+    - name: Build the static list with one extra key
+      ansible.builtin.set_fact:
+        base_bg_list: "{{ ssh_authorized_keys_list + [base_bg_extra_key] }}"
+
+    - name: Snapshot authorized_keys
+      ansible.builtin.stat:
+        path: /root/.ssh/authorized_keys
+        checksum_algorithm: sha256
+      register: base_bg_before
+
+    # One block per case: a loop cannot carry a rescue. Each run also sets the
+    # retirement flag and an extra key, so a run that did not stop would change the file.
+    - name: Case empty key
+      block:
+        - name: Run the role without a break-glass key
+          ansible.builtin.include_role:
+            name: wahlberger.homelab.ssh_authorized_keys
+          vars:
+            ssh_authorized_keys_break_glass_key: ""
+            ssh_authorized_keys_list: "{{ base_bg_list }}"
+            ssh_authorized_keys_retire_static_keys: true
+        - name: Record that the role did not fail
+          ansible.builtin.set_fact:
+            base_bg_failures: "{{ base_bg_failures + ['empty key: role did not fail'] }}"
+      rescue:
+        - name: Record a failure without the variable name
+          ansible.builtin.set_fact:
+            base_bg_failures: "{{ base_bg_failures + ['empty key: ' ~ ansible_failed_result.msg | default('')] }}"
+          when: ansible_failed_result.msg | default('') is not search('ssh_authorized_keys_break_glass_key')
+
+    - name: Case options prefix
+      block:
+        - name: Run the role with a from= restricted break-glass key
+          ansible.builtin.include_role:
+            name: wahlberger.homelab.ssh_authorized_keys
+          vars:
+            ssh_authorized_keys_break_glass_key: >-
+              from="10.0.0.0/8" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB284r8oS8RxZp9SPzrqlYGTKfaIoWa2+2VcObJiwIQK molecule-bg
+            ssh_authorized_keys_list: "{{ base_bg_list }}"
+            ssh_authorized_keys_retire_static_keys: true
+        - name: Record that the role did not fail
+          ansible.builtin.set_fact:
+            base_bg_failures: "{{ base_bg_failures + ['options prefix: role did not fail'] }}"
+      rescue:
+        - name: Record a failure without the variable name
+          ansible.builtin.set_fact:
+            base_bg_failures: "{{ base_bg_failures + ['options prefix: ' ~ ansible_failed_result.msg | default('')] }}"
+          when: ansible_failed_result.msg | default('') is not search('ssh_authorized_keys_break_glass_key')
+
+    - name: Case not Ed25519
+      block:
+        - name: Run the role with an RSA break-glass key
+          ansible.builtin.include_role:
+            name: wahlberger.homelab.ssh_authorized_keys
+          vars:
+            ssh_authorized_keys_break_glass_key: "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7molecule molecule-bg"
+            ssh_authorized_keys_list: "{{ base_bg_list }}"
+            ssh_authorized_keys_retire_static_keys: true
+        - name: Record that the role did not fail
+          ansible.builtin.set_fact:
+            base_bg_failures: "{{ base_bg_failures + ['not ed25519: role did not fail'] }}"
+      rescue:
+        - name: Record a failure without the variable name
+          ansible.builtin.set_fact:
+            base_bg_failures: "{{ base_bg_failures + ['not ed25519: ' ~ ansible_failed_result.msg | default('')] }}"
+          when: ansible_failed_result.msg | default('') is not search('ssh_authorized_keys_break_glass_key')
+
+    - name: Case break-glass key also a static key
+      block:
+        - name: Run the role with the break-glass key in the static list
+          ansible.builtin.include_role:
+            name: wahlberger.homelab.ssh_authorized_keys
+          vars:
+            ssh_authorized_keys_break_glass_key: "{{ base_bg_extra_key }}"
+            ssh_authorized_keys_list: "{{ base_bg_list }}"
+            ssh_authorized_keys_retire_static_keys: true
+        - name: Record that the role did not fail
+          ansible.builtin.set_fact:
+            base_bg_failures: "{{ base_bg_failures + ['also static: role did not fail'] }}"
+      rescue:
+        - name: Record a failure without the variable name
+          ansible.builtin.set_fact:
+            base_bg_failures: "{{ base_bg_failures + ['also static: ' ~ ansible_failed_result.msg | default('')] }}"
+          when: ansible_failed_result.msg | default('') is not search('ssh_authorized_keys_break_glass_key')
+
+    - name: Assert every case failed, naming the break-glass variable
+      ansible.builtin.assert:
+        that:
+          - base_bg_failures | length == 0
+        fail_msg: "{{ base_bg_failures }}"
+        quiet: true
+
+    - name: Snapshot authorized_keys after the failed runs
+      ansible.builtin.stat:
+        path: /root/.ssh/authorized_keys
+        checksum_algorithm: sha256
+      register: base_bg_after
+
+    - name: Assert no authorized key changed
+      ansible.builtin.assert:
+        that:
+          - base_bg_after.stat.checksum == base_bg_before.stat.checksum
+        fail_msg: "a run without a valid break-glass key changed authorized_keys"
+        quiet: true
+
+- name: Verify the flag removes the static keys (test_static_keys_removed_with_flag, FR-34)
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Retire the static keys, then restore them
+      block:
+        - name: Run the role with the retirement flag set
+          ansible.builtin.include_role:
+            name: wahlberger.homelab.ssh_authorized_keys
+          vars:
+            ssh_authorized_keys_retire_static_keys: true
+
+        - name: Snapshot authorized_keys after retirement
+          ansible.builtin.stat:
+            path: /root/.ssh/authorized_keys
+            checksum_algorithm: sha256
+          register: base_bg_retired
+
+        - name: Read authorized_keys after retirement
+          ansible.builtin.slurp:
+            src: /root/.ssh/authorized_keys
+          register: base_bg_retired_content
+
+        - name: Assert only the break-glass key is left
+          vars:
+            base_bg_lines: "{{ (base_bg_retired_content.content | b64decode).splitlines() | select | list }}"
+          ansible.builtin.assert:
+            that:
+              - base_bg_lines | length == 1
+              - base_bg_lines[0] is search('molecule-break-glass-base-bg-never-used$')
+            fail_msg: "retirement left a static key or removed the break-glass key: {{ base_bg_lines }}"
+            quiet: true
+
+        - name: Run the role with the retirement flag set again
+          ansible.builtin.include_role:
+            name: wahlberger.homelab.ssh_authorized_keys
+          vars:
+            ssh_authorized_keys_retire_static_keys: true
+
+        - name: Snapshot authorized_keys after the repeat
+          ansible.builtin.stat:
+            path: /root/.ssh/authorized_keys
+            checksum_algorithm: sha256
+          register: base_bg_retired_again
+
+        - name: Assert the repeat changed nothing
+          ansible.builtin.assert:
+            that:
+              - base_bg_retired_again.stat.checksum == base_bg_retired.stat.checksum
+            fail_msg: "a second retirement run changed authorized_keys"
+            quiet: true
+      always:
+        - name: Restore the static keys (rollback path, flag false)
+          ansible.builtin.include_role:
+            name: wahlberger.homelab.ssh_authorized_keys
+
+    - name: Read authorized_keys after the rollback
+      ansible.builtin.slurp:
+        src: /root/.ssh/authorized_keys
+      register: base_bg_restored
+
+    - name: Assert the rollback authorized the static keys again
+      vars:
+        base_bg_lines: "{{ (base_bg_restored.content | b64decode).splitlines() }}"
+      ansible.builtin.assert:
+        that:
+          - base_bg_lines | select('search', 'molecule-test$') | list | length == 1
+          - base_bg_lines | select('search', 'molecule-automation$') | list | length == 1
+          - base_bg_lines | select('search', 'molecule-break-glass-base-bg-never-used$') | list | length == 1
+        quiet: true
+
+# test_issuance_role_inputs_only (ssh-certificates T-09, FR-17): the Semaphore issuance
+# role converged here with only its own inputs (molecule.yml host_vars, a stub CA URL)
+# and without any CA role variable. No CA answers, so its timer's runs fail; only the
+# converged configuration is under test (issuance itself: scenario ssh-certs).
+- name: Verify the Semaphore issuance role converged from its inputs only
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Read the issuance config
+      ansible.builtin.slurp:
+        src: /etc/semaphore-ssh-cert/issue.json
+      register: base_issue_config
+
+    - name: Stat the issuance config, its directory and the password file
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /etc/semaphore-ssh-cert
+        - /etc/semaphore-ssh-cert/issue.json
+        - /etc/semaphore-ssh-cert/provisioner.password
+      register: base_issue_files
+
+    - name: Read the provisioner password file
+      ansible.builtin.slurp:
+        src: /etc/semaphore-ssh-cert/provisioner.password
+      register: base_issue_password
+      no_log: true
+
+    - name: Read the issuance timer and service
+      ansible.builtin.systemd_service:
+        name: "semaphore-ssh-cert.{{ item }}"
+      loop: [timer, service]
+      register: base_issue_units
+
+    # One TimersMonotonic line per trigger; the systemd module's status keeps only the last.
+    - name: Read the issuance timer's triggers
+      ansible.builtin.command: systemctl show semaphore-ssh-cert.timer -p TimersMonotonic  # noqa: command-instead-of-module (see above)
+      register: base_issue_triggers
+      changed_when: false
+
+    - name: Test_issuance_role_inputs_only - config holds exactly the inputs; no CA role variable exists (FR-17)
+      vars:
+        base_config: "{{ base_issue_config.content | b64decode | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - >-
+            base_config == {
+              'ca_url': 'https://ca.molecule.invalid:9000',
+              'ca_fingerprint': 'ab' * 32,
+              'provisioner': 'semaphore',
+              'password_file': '/etc/semaphore-ssh-cert/provisioner.password',
+              'output_dir': '/run/semaphore-ssh-cert',
+              'sources': ['192.0.2.0/24', '198.51.100.7'],
+              'principal': 'semaphore',
+              'key_uid': 1001,
+              'root_file': '/var/lib/semaphore-ssh-cert/root_ca.crt'}
+          - query('ansible.builtin.varnames', '^step_ca_') == []
+        fail_msg: "{{ base_config | to_json }}"
+
+    - name: Test_issuance_role_inputs_only - password root-only and as given; timer every 15 min with the failure hook (FR-16, FR-17)
+      vars:
+        base_modes: "{{ base_issue_files.results | map(attribute='stat') | map(attribute='mode') | list }}"
+        base_owners: "{{ base_issue_files.results | map(attribute='stat') | map(attribute='pw_name') | unique | list }}"
+        base_issue_timer: "{{ base_issue_units.results[0].status }}"
+        base_issue_service: "{{ base_issue_units.results[1].status }}"
+      ansible.builtin.assert:
+        that:
+          - base_modes == ['0700', '0600', '0600']
+          - base_owners == ['root']
+          - (base_issue_password.content | b64decode) == 'molecule-fake-provisioner-password-never-used\n'
+          - base_issue_timer.UnitFileState == 'enabled'
+          - base_issue_timer.ActiveState == 'active'
+          - base_issue_triggers.stdout is search('OnActiveUSec=0 ;')
+          - base_issue_triggers.stdout is search('OnUnitActiveUSec=15min ;')
+          - base_issue_service.OnFailure == 'notify-failure-immediate@semaphore-ssh-cert.service.service'
+        fail_msg: "{{ base_modes }} {{ base_owners }} {{ base_issue_triggers.stdout_lines }} {{ base_issue_service.OnFailure | default('') }}"
 
 - name: Verify what the alloy role collects
   ansible.builtin.import_playbook: verify-alloy-config.yml

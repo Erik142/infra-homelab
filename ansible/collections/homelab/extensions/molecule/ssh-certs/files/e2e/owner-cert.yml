@@ -1,0 +1,35 @@
+---
+# Get an owner certificate from a step-ca (verify_e2e.yml): the owner provisioner of
+# converge_ca.yml with a token of the scenario's Pocket ID stand-in (throwaway).
+#
+# Variables: oc_prefix (files <e2e_dir>/<prefix>, <prefix>-cert.pub), oc_ca_port (default
+# 9000), oc_not_after (default 10m).
+- name: Mint an owner token ({{ oc_prefix }})
+  ansible.builtin.command: molecule-owner-token
+  register: oc_token
+  changed_when: false
+
+- name: Get the owner certificate ({{ oc_prefix }})
+  ansible.builtin.command:
+    argv:
+      - step
+      - ssh
+      - certificate
+      - owner@molecule.test
+      - "{{ e2e_dir }}/{{ oc_prefix }}"
+      - "--token={{ oc_token.stdout }}"
+      - "--not-after={{ oc_not_after | default('10m') }}"
+      - --kty=OKP
+      - --crv=Ed25519
+      - --no-password
+      - --insecure
+      - --no-agent
+      - --force
+      - "--ca-url=https://127.0.0.1:{{ oc_ca_port | default(9000) }}"
+      - "--root={{ e2e_ca_dir }}/certs/root_ca.crt"
+  changed_when: false
+
+- name: Read the owner certificate ({{ oc_prefix }})
+  ansible.builtin.command: "ssh-keygen -Lf {{ e2e_dir }}/{{ oc_prefix }}-cert.pub"
+  register: oc_cert
+  changed_when: false

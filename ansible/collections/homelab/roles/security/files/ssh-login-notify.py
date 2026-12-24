@@ -4,7 +4,9 @@
 Deployed by the `security` role (SH-FR-125). Follows sshd's journal and, for
 each "Accepted publickey" line whose source is outside the ignore list, sends
 one email through Resend naming the user, the source address and the key
-fingerprint.
+fingerprint. A certificate login also names the certificate key ID, serial and
+signing CA (FR-39). A login with a break-glass key is mailed from any source,
+ignore list or not, and marked break-glass (FR-36).
 
 Failing to send must never matter to the login (SH-E-32): the login already
 happened, this only watches the log. A failed send is logged to stderr (the
@@ -13,12 +15,17 @@ journal) and the next line is processed; there is no retry.
 Environment:
   HUSH_URL, HUSH_TOKEN_FILE   from /etc/hush/hook.env (the unit loads it)
   SSH_LOGIN_NOTIFY_IGNORE     comma separated CIDRs/addresses that never trigger a mail
+  SSH_LOGIN_NOTIFY_BREAK_GLASS comma separated break-glass keys: "SHA256:<fp>" or
+                            "<type> <base64>" (an OpenSSH public key without comment)
   SSH_LOGIN_NOTIFY_TEMPLATE HTML template (default /etc/ssh-login-notify/email-template.html);
                             if unreadable the mail goes out as plain text only
 
 Usage: ssh-login-notify.py            follow the journal (the systemd service)
        ssh-login-notify.py --stdin    read journal lines from stdin (tests)
 """
+import base64
+import binascii
+import hashlib
 import html
 import ipaddress
 import json
@@ -40,6 +47,17 @@ ACCEPTED = re.compile(
     r"^Accepted publickey for (?P<user>\S+) from (?P<addr>\S+) port (?P<port>\d+)"
     r" ssh2: (?P<alg>\S+) (?P<fingerprint>SHA256:\S+)\s*$"
 )
+# A certificate login (any key and CA type), e.g.:
+#   ... ssh2: ECDSA-CERT SHA256:key... ID owner@x (serial 176...) CA ED25519 SHA256:ca...
+# The key ID is free text from the certificate. The greedy key_id plus the anchored
+# tail make the LAST "(serial n) CA <type> SHA256:<fp>" the real one: sshd writes it
+# after the key ID, so text inside the key ID cannot forge serial or CA. User, source
+# and key fingerprint come before the key ID and are matched as single tokens.
+ACCEPTED_CERT = re.compile(
+    r"^Accepted publickey for (?P<user>\S+) from (?P<addr>\S+) port (?P<port>\d+)"
+    r" ssh2: (?P<alg>\S+-CERT) (?P<fingerprint>SHA256:\S+) ID (?P<key_id>.*)"
+    r" \(serial (?P<serial>\d+)\) CA (?P<ca_alg>\S+) (?P<ca_fingerprint>SHA256:\S+)\s*$"
+)
 
 
 def log(message):
@@ -59,9 +77,33 @@ def parse_ignore(raw):
     return networks
 
 
+def parse_break_glass(raw):
+    """Return the SHA256 fingerprints of the comma separated break-glass keys in `raw`.
+
+    An entry is a fingerprint ("SHA256:...") or a public key ("<type> <base64>");
+    bad entries are logged and skipped."""
+    fingerprints = set()
+    for entry in raw.split(","):
+        fields = entry.split()
+        if not fields:
+            continue
+        if fields[0].startswith("SHA256:"):
+            fingerprints.add(fields[0])
+            continue
+        try:
+            blob = base64.b64decode(fields[1], validate=True)
+        except (IndexError, binascii.Error):
+            log("ignoring invalid break-glass entry %r" % clean(entry))
+            continue
+        digest = base64.b64encode(hashlib.sha256(blob).digest()).decode("ascii")
+        fingerprints.add("SHA256:" + digest.rstrip("="))
+    return fingerprints
+
+
 def parse_login(line):
-    """Return the fields of an accepted public-key login line, or None."""
-    match = ACCEPTED.match(line.strip())
+    """Return the fields of an accepted public-key or certificate login line, or None."""
+    line = line.strip()
+    match = ACCEPTED_CERT.match(line) or ACCEPTED.match(line)
     return match.groupdict() if match else None
 
 
@@ -114,17 +156,34 @@ def load_template(env):
 
 
 def build_payload(login, env, host, now, template=None):
+    """The mail for `login`; login["break_glass"] marks a break-glass key."""
+    cert = "key_id" in login
+    break_glass = login.get("break_glass", False)
+    lead = "A BREAK-GLASS key SSH login succeeded" if break_glass else "A public-source SSH login succeeded"
     values = {
         "HOST": host, "TIME": now, "USER": login["user"], "ADDR": login["addr"],
         "PORT": login["port"], "ALG": login["alg"], "FINGERPRINT": login["fingerprint"],
+        # Separate fields, each cleaned and capped on its own: a long key ID cannot
+        # push the serial or the CA out of the mail.
+        "KEY_ID": login["key_id"] if cert else "none (plain key)",
+        "SERIAL": login["serial"] if cert else "-",
+        "CA_ALG": login["ca_alg"] if cert else "-",
+        "CA_FINGERPRINT": login["ca_fingerprint"] if cert else "",
+        "BADGE": "BREAK-GLASS SSH LOGIN" if break_glass else "SSH LOGIN",
+        "SUMMARY": lead + ".",
     }
     c = {key: clean(value) for key, value in values.items()}
-    subject = "[%s] SSH login from %s as %s" % (c["HOST"], c["ADDR"], c["USER"])
+    kind = "BREAK-GLASS SSH login" if break_glass else "SSH login"
+    subject = "[%s] %s from %s as %s" % (c["HOST"], kind, c["ADDR"], c["USER"])
+    certificate = (
+        "Certificate: ID %s (serial %s)\nSigning CA: %s %s\n"
+        % (c["KEY_ID"], c["SERIAL"], c["CA_ALG"], c["CA_FINGERPRINT"]) if cert else ""
+    )
     text = (
-        "A public-source SSH login succeeded on %s at %s.\n\n"
-        "User: %s\nSource: %s (port %s)\nKey: %s %s\n\n"
+        "%s on %s at %s.\n\n"
+        "User: %s\nSource: %s (port %s)\nKey: %s %s\n%s\n"
         "If this was not you, treat the key as stolen: see the README incident note.\n"
-    ) % (c["HOST"], c["TIME"], c["USER"], c["ADDR"], c["PORT"], c["ALG"], c["FINGERPRINT"])
+    ) % (lead, c["HOST"], c["TIME"], c["USER"], c["ADDR"], c["PORT"], c["ALG"], c["FINGERPRINT"], certificate)
     payload = {"from": env.get("NOTIFY_FROM", ""), "to": [env.get("NOTIFY_TO", "")], "subject": subject, "text": text}
     if template is not None:
         payload["html"] = render_html(template, values)
@@ -155,14 +214,20 @@ def send(payload, env):
     )
 
 
-def process(lines, env, networks):
-    """Handle journal lines; returns the number of mails sent successfully."""
+def process(lines, env, networks, break_glass=frozenset()):
+    """Handle journal lines; returns the number of mails sent successfully.
+
+    `break_glass` holds key fingerprints that are mailed from any source (FR-36)."""
     sent = 0
     host = socket.gethostname()
     template = load_template(env)
     for line in lines:
         login = parse_login(line)
-        if login is None or is_ignored(login["addr"], networks):
+        if login is None:
+            continue
+        if login["fingerprint"] in break_glass:
+            login["break_glass"] = True
+        elif is_ignored(login["addr"], networks):
             continue
         payload = build_payload(login, env, host, time.strftime("%Y-%m-%d %H:%M:%S %Z"), template)
         try:
@@ -178,8 +243,9 @@ def process(lines, env, networks):
 def main(argv):
     env = dict(os.environ)
     networks = parse_ignore(env.get("SSH_LOGIN_NOTIFY_IGNORE", ""))
+    break_glass = parse_break_glass(env.get("SSH_LOGIN_NOTIFY_BREAK_GLASS", ""))
     if argv[1:] == ["--stdin"]:
-        process(sys.stdin, env, networks)
+        process(sys.stdin, env, networks, break_glass)
         return 0
     if len(argv) > 1:
         print(__doc__, file=sys.stderr)
@@ -191,7 +257,7 @@ def main(argv):
         text=True,
         errors="replace",
     )
-    process(journal.stdout, env, networks)
+    process(journal.stdout, env, networks, break_glass)
     # journalctl ended (journald restart, ...): exit non-zero so systemd restarts us.
     return journal.wait() or 1
 

@@ -1,0 +1,32 @@
+---
+# Units hush-unit-state reports to Hush every 5 minutes (notify_failure role,
+# HUSH_STATE_UNITS). Here rather than in the role default so the role knows nothing about
+# which services run on nas. step-ca.service only while step_ca_enabled: a unit that does
+# not run here must not be reported (same rule as hush_recovery.yml).
+notify_failure_state_units: >-
+  {{ notify_failure_state_units_base + (['step-ca.service'] if step_ca_enabled | default(false) | bool else []) }}
+notify_failure_state_units_base:
+  - alloy.service
+  - beszel-agent.service
+  - caddy.service
+  - forgejo.service
+  - garage.service
+  - homepage.service
+  - immich-machine-learning.service
+  - immich-postgres.service
+  - immich-redis.service
+  - immich-server.service
+  - lab-grab-db.service
+  - lab-grab-redis.service
+  - lab-grab-sync.service
+  - lab-grab.service
+  - labgrid-coordinator.service
+  - labgrid-exporter-arp.service
+  - labgrid-exporter-serial.service
+  - paperless-db.service
+  - paperless-ngx.service
+  - paperless-redis.service
+  - restic-server.service
+  - tandoor-db.service
+  - tandoor.service
+  - unifi-os-server.service

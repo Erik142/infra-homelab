@@ -1,0 +1,16 @@
+---
+galaxy_info:
+  role_name: semaphore_ssh_cert
+  author: Erik Wahlberger
+  description: Short-lived SSH user certificates for Semaphore, issued by step-ca on a timer.
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: opensuse
+      versions:
+        - "all"
+  galaxy_tags:
+    - ssh
+    - automation
+
+dependencies: []

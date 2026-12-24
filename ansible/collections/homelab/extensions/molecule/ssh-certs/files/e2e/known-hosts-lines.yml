@@ -1,0 +1,37 @@
+---
+# Generate the @cert-authority known_hosts lines with the real scripts/ssh-known-hosts.py
+# from the real shared contract (inventories/shared/ssh_ca.yml), only with the two host CA
+# keys replaced (the contract's are empty until the key ceremony), and install them on the
+# test host as a client's known_hosts file.
+#
+# Variables: kl_name (file name part), kl_active, kl_standby (public key lines),
+# kl_extra (extra lines appended, default []).
+- name: Write a copy of the contract with these host CA keys ({{ kl_name }})
+  ansible.builtin.copy:
+    dest: "{{ e2e_eph }}/e2e-contract-{{ kl_name }}.yml"
+    mode: "0600"
+    content: >-
+      {{ e2e_contract | combine({'ssh_ca_host_ca_key_active': kl_active, 'ssh_ca_host_ca_key_standby': kl_standby})
+         | to_nice_yaml }}
+  delegate_to: localhost
+  become: false
+
+- name: Generate the lines with scripts/ssh-known-hosts.py ({{ kl_name }})
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ e2e_proj }}/../../../scripts/ssh-known-hosts.py"
+      - --contract
+      - "{{ e2e_eph }}/e2e-contract-{{ kl_name }}.yml"
+  register: kl_out
+  changed_when: false
+  delegate_to: localhost
+  become: false
+
+- name: Install the lines as a client's known_hosts ({{ kl_name }})
+  ansible.builtin.copy:
+    dest: "{{ e2e_dir }}/known_hosts-{{ kl_name }}"
+    content: "{{ (kl_out.stdout_lines + (kl_extra | default([]))) | join('\n') }}\n"
+    owner: root
+    group: root
+    mode: "0600"

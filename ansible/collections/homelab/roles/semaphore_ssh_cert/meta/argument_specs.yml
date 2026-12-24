@@ -1,0 +1,42 @@
+---
+argument_specs:
+  main:
+    short_description: Short-lived SSH certificates for Semaphore from step-ca, issued every 15 min.
+    options:
+      semaphore_ssh_cert_enabled:
+        type: bool
+        required: false
+        description: >-
+          Deploy the issuance timer (rollout phase P3). false removes it again (units,
+          script, config, password, state) and the output directory with every published key.
+      semaphore_ssh_cert_ca_url:
+        type: str
+        required: false
+        description: CA URL (https://). Default ssh_ca_url from the shared contract.
+      semaphore_ssh_cert_ca_fingerprint:
+        type: str
+        required: false
+        description: SHA-256 fingerprint of the CA root, 64 lowercase hex digits. Default ssh_ca_root_fingerprint.
+      semaphore_ssh_cert_provisioner:
+        type: str
+        required: false
+        description: Name of the Semaphore JWK provisioner on the CA.
+      semaphore_ssh_cert_provisioner_password:
+        type: str
+        required: false
+        no_log: true
+        description: Password of the Semaphore provisioner key. From the Semaphore host's Vault only.
+      semaphore_ssh_cert_output_dir:
+        type: path
+        required: false
+        description: >-
+          Directory (tmpfs) the key and certificate are published in. Created by this role
+          (tmpfiles entry and at deploy; root, 0711). Only the private key belongs to the
+          Semaphore container user.
+      semaphore_ssh_cert_source_list:
+        type: list
+        elements: str
+        required: false
+        description: >-
+          Expected source-address of the issued certificate; a certificate with another
+          one is not published. Default ssh_ca_semaphore_sources.

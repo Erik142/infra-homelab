@@ -17,3 +17,18 @@ ssh_authorized_keys_list: []
 # irrelevant. A key present in both this list and ssh_authorized_keys_list
 # makes the role fail before changing anything.
 ssh_authorized_keys_revoked: []
+
+# REQUIRED: this host's break-glass public key, one bare Ed25519 line
+# ("ssh-ed25519 AAAA... comment", no options), distinct from every other host's
+# (FR-31). Private half only in its own 1Password item. Always authorized, also
+# after retirement. Empty or malformed: the role fails before any key changes
+# (FR-32). Set per host in inventories/<host>/group_vars/all/break_glass.yml.
+ssh_authorized_keys_break_glass_key: ""
+
+# Retirement flag (FR-33, FR-34). false: the static keys in
+# ssh_authorized_keys_list stay authorized. true: they are removed (treated as
+# part of ssh_authorized_keys_revoked) and only the break-glass key stays, for
+# certificate-only login. Flip it for one host per apply, after owner and
+# Semaphore certificate logins succeeded on that host (BR-01). Setting it back
+# to false authorizes the static keys again (rollback).
+ssh_authorized_keys_retire_static_keys: false

@@ -1,0 +1,56 @@
+---
+# The container's side of the SSH certificate (semaphore_ssh_cert role, FR-14, FR-18).
+# Enabled: the output directory, the ssh_config drop-in and the @cert-authority
+# known_hosts; the Quadlet mounts all three read-only, and Podman refuses to start the
+# container while a mount source is missing. Disabled: the files and every published
+# key go, and the Quadlet has no mount for them.
+
+# The issuance role (semaphore_ssh_cert, earlier in the playbook) owns the directory and
+# its tmpfiles entry. The same state here makes sure the mount source exists even when
+# this role runs alone. Root-owned 0711: uid 1001 can reach the files it is meant to
+# read, but cannot create, rename or replace entries the root issuance writes.
+- name: Create the certificate's output directory
+  ansible.builtin.file:
+    path: "{{ semaphore_ssh_ca_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0711"
+  when: semaphore_ssh_ca_enabled | bool
+
+- name: Create the directory for the ssh_config drop-in and known_hosts
+  ansible.builtin.file:
+    path: "{{ semaphore_data_dir }}/ssh"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: semaphore_ssh_ca_enabled | bool
+
+# dest names must match the Quadlet's Volume= sources (semaphore.container.j2).
+# Single-file bind mounts keep the old file after a replace: restart to pick it up.
+- name: Write the ssh_config drop-in and the host CA known_hosts
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ semaphore_data_dir }}/ssh/{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - {src: ssh-ca.conf.j2, dest: 00-ssh-ca.conf}
+    - {src: ssh_known_hosts_ca.j2, dest: ssh_known_hosts_ca}
+  loop_control:
+    label: "{{ item.dest }}"
+  when: semaphore_ssh_ca_enabled | bool
+  notify: Restart semaphore
+
+# Rollback (P3): the issuance role, earlier in the playbook, has stopped its timer. The
+# output directory goes too: it holds the published private keys.
+- name: Remove the SSH certificate files and the published keys when disabled
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ semaphore_data_dir }}/ssh"
+    - "{{ semaphore_ssh_ca_dir }}"
+  when: not (semaphore_ssh_ca_enabled | bool)

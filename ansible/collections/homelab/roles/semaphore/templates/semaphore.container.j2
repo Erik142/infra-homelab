@@ -34,6 +34,15 @@ Volume={{ semaphore_data_dir }}/data:/var/lib/semaphore:Z
 # OIDC config comes from this root-only file, rendered by the semaphore role
 # from Ansible Vault.
 EnvironmentFile={{ semaphore_data_dir }}/semaphore.env
+{% if semaphore_ssh_ca_enabled | bool %}
+# SSH certificate (semaphore_ssh_cert role): the published key and certificate, the
+# ssh_config drop-in that includes them and checks host keys strictly, and the
+# @cert-authority known_hosts. Read-only; :z because the issuance writes new files
+# into the directory after the container started.
+Volume={{ semaphore_ssh_ca_dir }}:{{ semaphore_ssh_ca_dir }}:ro,z
+Volume={{ semaphore_data_dir }}/ssh/00-ssh-ca.conf:/etc/ssh/ssh_config.d/00-ssh-ca.conf:ro,Z
+Volume={{ semaphore_data_dir }}/ssh/ssh_known_hosts_ca:/etc/ssh/ssh_known_hosts_ca:ro,Z
+{% endif %}
 
 [Service]
 # SIGTERM (143) is the normal stop of a container; systemd would count it as a failure and fire OnFailure=.

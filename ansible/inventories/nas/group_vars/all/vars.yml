@@ -8,6 +8,10 @@
 # --- Connection -------------------------------------------------------------
 # SSH login user. Privilege escalation (become) is turned on in the host playbook.
 ansible_user: erikwahlberger
+# Strict host key checking for every run, Semaphore's included: Semaphore exports
+# ANSIBLE_HOST_KEY_CHECKING=False, and this connection variable outranks it, so Ansible
+# does not pass -o StrictHostKeyChecking=no (reqs/ssh-certificates-step-ca.md FR-18).
+ansible_host_key_checking: true
 
 # --- Hardening (security role) -----------------------------------------------
 # These mirror the role's secure defaults, set explicitly so the security
@@ -130,13 +134,25 @@ lab_grab_coordinator_allowed_sources:
 # Labgrid's exporter serves each serial console (RFC2217) on a random port from the
 # kernel's ephemeral range (32768-60999 on this host), so open that range to the same sources.
 lab_grab_console_port_range: "32768-60999"
+# --- step-ca SSH certificate authority (step_ca role) --------------------------
+# Sources allowed to reach the CA (reqs/ssh-certificates-step-ca.md FR-01): the home LAN
+# and ZeroTier-routed hosts (ops, ci, edge reach nas through the MikroTik route without
+# NAT). Loopback is always allowed. firewall_rich_rules below opens step_ca_port (9000,
+# role default) for exactly these, and only while step_ca_enabled; 9000/tcp stays out of
+# firewall_allowed_ports. The step_ca role fails unless the rules match this list.
+step_ca_allowed_sources:
+  - "10.10.0.0/16"
+  - "10.243.0.0/16"
 # BD-FR-141: firewall_rich_rules is derived from restic_server_allowed_sources (the
 # home LAN 10.10.0.0/16 and ZeroTier 10.243.0.0/16). The restic rule port must equal
-# restic_server_port.
+# restic_server_port. The step-ca rules follow (FR-01, gated on step_ca_enabled).
 firewall_rich_rules: >-
-  {{ restic_server_allowed_sources
+  {{ (restic_server_allowed_sources
   | map('regex_replace', '^(.*)$', 'rule family="ipv4" source address="\1" port port="' ~ restic_server_port ~ '" protocol="tcp" accept')
-  | list }}
+  | list)
+  + ((step_ca_allowed_sources
+  | map('regex_replace', '^(.*)$', 'rule family="ipv4" source address="\1" port port="' ~ step_ca_port | default(9000) ~ '" protocol="tcp" accept')
+  | list) if step_ca_enabled | default(false) | bool else []) }}
 # Applied by the firewall role next to firewall_rich_rules: the Labgrid coordinator port and
 # the serial console range, from the Lab-Grab sources, and Alloy's syslog receiver, from the
 # router's network only (its messages are not authenticated).

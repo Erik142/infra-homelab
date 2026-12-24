@@ -1,0 +1,31 @@
+---
+# sshd trust for step-ca SSH certificates and this host's certificate
+# (reqs/ssh-certificates-step-ca.md).
+#
+# Enabled: CA keys, principals, KRL and the one drop-in, in an order that keeps sshd
+# working at every step (trust.yml), then the daily host certificate renewal
+# (renewal.yml). Disabled: the rollback to key-only login (rollback.yml); on a host that
+# never had trust it changes nothing.
+
+# Workstation-only host certificate bootstrap (FR-19, FR-27). `never` skips it in an
+# untagged run, and Semaphore templates skip the tag. `never` alone is not enough: the
+# tasks also inherit the playbook's role tag, so `--tags ssh_certificates` would select
+# them. The condition makes the bootstrap run only when its own tag is named.
+# Before trust.yml: a certificate issued here is then named in the drop-in in the same
+# run (--tags ssh_certificates,ssh_host_cert_bootstrap).
+- name: Bootstrap the host certificate
+  ansible.builtin.import_tasks: host_cert_bootstrap.yml
+  when: "'ssh_host_cert_bootstrap' in ansible_run_tags"
+  tags: [never, ssh_host_cert_bootstrap]
+
+- name: Configure sshd certificate trust
+  ansible.builtin.import_tasks: trust.yml
+  when: ssh_certificates_enabled | bool
+
+- name: Renew the host certificate daily
+  ansible.builtin.import_tasks: renewal.yml
+  when: ssh_certificates_enabled | bool
+
+- name: Roll back sshd certificate trust
+  ansible.builtin.import_tasks: rollback.yml
+  when: not (ssh_certificates_enabled | bool)

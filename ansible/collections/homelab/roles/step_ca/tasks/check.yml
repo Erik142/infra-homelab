@@ -1,0 +1,50 @@
+---
+# After a real apply: the running CA serves the contract's root and signs with the
+# contract's active SSH CA keys, with exactly the four provisioners. Catches a key or
+# certificate pasted into the wrong variable. Skipped in check mode (nothing changed).
+
+- name: Apply a pending CA restart before the checks
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait until the CA answers on loopback
+  ansible.builtin.uri:
+    url: "https://127.0.0.1:{{ step_ca_port }}/health"
+    ca_path: "{{ step_ca_paths.root }}"
+  register: step_ca_health
+  retries: 30
+  delay: 2
+  until: step_ca_health.status | default(0) == 200
+  when: not ansible_check_mode
+
+# step-ca answers /root/<sha256> only for its own root.
+- name: Check the CA's root matches ssh_ca_root_fingerprint
+  ansible.builtin.uri:
+    url: "https://127.0.0.1:{{ step_ca_port }}/root/{{ step_ca_root_fingerprint }}"
+    ca_path: "{{ step_ca_paths.root }}"
+  when: not ansible_check_mode
+
+- name: Read the CA's SSH public keys and provisioners
+  ansible.builtin.uri:
+    url: "https://127.0.0.1:{{ step_ca_port }}/{{ item }}"
+    ca_path: "{{ step_ca_paths.root }}"
+    return_content: true
+  loop: [ssh/roots, "provisioners?limit=100"]
+  register: step_ca_served
+  when: not ansible_check_mode
+
+- name: Check the CA signs with the contract's active keys and has the four provisioners
+  vars:
+    step_ca_roots: "{{ step_ca_served.results[0].json }}"
+    step_ca_names: "{{ step_ca_served.results[1].json.provisioners | map(attribute='name') | list }}"
+  ansible.builtin.assert:
+    that:
+      - step_ca_roots.userKey | default([]) == [step_ca_ssh_user_ca_public_key.split()[1]]
+      - step_ca_roots.hostKey | default([]) == [step_ca_ssh_host_ca_public_key.split()[1]]
+      - step_ca_names == step_ca_provisioners | map(attribute='name') | list
+    fail_msg: >-
+      The running CA does not match the inputs: its SSH user/host CA keys must be
+      step_ca_ssh_user_ca_public_key / step_ca_ssh_host_ca_public_key (the private keys in
+      the Vault belong to other public keys?), and its provisioners
+      {{ step_ca_names }} must be {{ step_ca_provisioners | map(attribute='name') | list }}.
+    quiet: true
+  when: not ansible_check_mode

@@ -1,0 +1,17 @@
+---
+# Default variables for the `semaphore_ssh_cert` role (Semaphore's short-lived SSH
+# certificate). Off by default: rollout phase P3 turns it on. These are the role's only
+# inputs (CA URL, root fingerprint, provisioner name and password, output directory,
+# source list); nothing here reads a step_ca role variable, so the role moves to another
+# host without a CA change.
+semaphore_ssh_cert_enabled: false
+semaphore_ssh_cert_ca_url: "{{ ssh_ca_url | default('') }}"
+semaphore_ssh_cert_ca_fingerprint: "{{ ssh_ca_root_fingerprint | default('') }}"
+semaphore_ssh_cert_provisioner: semaphore
+# From the Semaphore host's Vault only. Empty until rollout phase P3.
+semaphore_ssh_cert_provisioner_password: ""
+# tmpfs: the pair is never on disk or in a backup. Created by this role (tmpfiles entry,
+# root, 0711); only the private key belongs to the Semaphore container user.
+semaphore_ssh_cert_output_dir: /run/semaphore-ssh-cert
+# The source-address the CA writes into the certificate; checked before publishing.
+semaphore_ssh_cert_source_list: "{{ ssh_ca_semaphore_sources | default([]) }}"

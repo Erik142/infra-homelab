@@ -1,0 +1,21 @@
+---
+# SSH certificate trust for ci (ssh_certificates role; reqs/ssh-certificates-step-ca.md
+# FR-20..25, FR-35). Not secret. The CA keys and source lists come from the shared
+# contract (ssh_ca.yml in this directory).
+
+# Rollout phase P2 turns this on, one host at a time, with the static keys kept. Back to
+# false rolls back to key-only login: the host certificate renewal timer stopped, the
+# drop-in removed and sshd reloaded, then the CA keys, principals, KRL, host certificate,
+# CA root and renewal units removed (FR-35). With trust on, the host certificate is
+# renewed daily; a workstation run with --tags ssh_certificates,ssh_host_cert_bootstrap
+# issues it (role README).
+ssh_certificates_enabled: false
+
+# Revocation list (FR-23), rendered as a KRL: sshd refuses every entry. Serials and key
+# IDs apply to certificates of any CA. Forms (one per item):
+#   "serial: 1234"                 one certificate serial ("serial: 10-20" for a range)
+#   "id: semaphore"                every certificate with that key ID
+#   "ssh-ed25519 AAAA... comment"  a public key, a certificate, or a retired CA key
+#                                  (refuses every certificate it signed; FR-41)
+# Never this host's break-glass key or the active user CA key: the run refuses it.
+ssh_certificates_revoked: []

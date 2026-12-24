@@ -1,0 +1,102 @@
+---
+# Shared SSH CA contract (reqs/ssh-certificates-step-ca.md). Not secret.
+#
+# The one place that names the CA public keys, the CA URL and root fingerprint, and
+# each host's connection names and source lists (FR-37, FR-48, BR-04, BR-05, BR-11).
+# Every host reads it through a relative symlink:
+#   inventories/<host>/group_vars/all/ssh_ca.yml -> ../../../shared/ssh_ca.yml
+# Never copy a value from here into another file: scripts/tests/test_ssh_ca_contract.py
+# fails when a CA key is defined or pasted anywhere else.
+#
+# Empty values are not known yet (they come from the offline key ceremony, P0). Every
+# role that needs one fails early, naming the variable, while it is empty.
+
+# CA endpoint on nas (LAN and ZeroTier-routed sources only, FR-01).
+ssh_ca_url: "https://nas.de.int.wahlberger.dev:9000"
+# SHA-256 fingerprint of the offline X.509 root (64 lowercase hex digits, no colons).
+ssh_ca_root_fingerprint: "2ba076776d3665809d56d90d3c19419173ce4ade04b00322f4f5a266ff59f7f9"
+
+# 1Password reference (op://<vault>/<item>/<field>) of the host bootstrap provisioner
+# password. Not the password: a workstation bootstrap run reads it with `op read` on the
+# controller (FR-57). No Vault file holds the password, so Semaphore cannot decrypt it.
+ssh_ca_host_bootstrap_password_ref: "op://DevOps/ssh-ca-host_bootstrap_provisioner/password"
+
+# SSH CA public keys, one OpenSSH line each. Active keys sign; standby keys are
+# trusted everywhere but their private halves live only in 1Password (FR-03, FR-40).
+ssh_ca_user_ca_key_active: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGEM5gkLCJWVwzw2LjFsmoDi7iMzqC3IbV0s+PMeXjBa ssh_user_ca_active"
+ssh_ca_user_ca_key_standby: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIpVgATqaoPNJxACMhkIsy1+IThxeKWMlxv1/YX5bZnX ssh_user_ca_standby"
+ssh_ca_host_ca_key_active: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJEo7XvO0/OlVT1AbmOsP+2GYDMUYwXrsIGs3D/av5/M ssh_host_ca_active"
+ssh_ca_host_ca_key_standby: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILuBxIkFx3GjRodFTnN7sDVuNZixQC4BUC3o7A7WGsZj ssh_host_ca_standby"
+
+# Certificate principals and the account both map to (FR-21, FR-22).
+ssh_ca_owner_principal: owner
+ssh_ca_semaphore_principal: semaphore
+ssh_ca_account: erikwahlberger
+
+# The Mac's pinned ZeroTier address (<mac-zt>, plain IPv4 inside 10.243.0.0/16).
+# Added as /32 to every host's owner sources and to the certificate's source-address.
+ssh_ca_owner_mac_zerotier_address: ""
+
+# Semaphore source list: the union of the per-host lists below (FR-11). The CA's
+# Semaphore template writes it into source-address; written like the from= lists.
+ssh_ca_semaphore_sources:
+  - 62.238.112.178
+  - 10.243.25.185
+  - 172.29.30.0/24
+
+# Per host (keyed by the playbook group name):
+#   connection_names        every name a client uses (BR-05, as written, trailing dot
+#                           included); host certificate principals and @cert-authority
+#                           patterns
+#   connection_names_extra  additional names for this host (default [])
+#   owner_sources           BR-11 row without the Mac; the effective list is this plus
+#                           ssh_ca_owner_mac_zerotier_address/32 when that is set.
+#                           Never a public address and never 10.243.0.0/16.
+#   semaphore_sources       equals this host's current from= list of the Semaphore
+#                           automation key (BR-04)
+ssh_ca_hosts:
+  nas:
+    connection_names:
+      - nas.de.int.wahlberger.dev
+    connection_names_extra: []
+    owner_sources:
+      - 10.10.0.0/16
+    semaphore_sources:
+      - 62.238.112.178
+      - 10.243.25.185
+      - 172.29.30.0/24
+  ops:
+    connection_names:
+      - ops.de.wahlberger.dev
+      - ops.de.int.wahlberger.dev
+      - 10.243.25.185
+    connection_names_extra: []
+    owner_sources:
+      - 10.243.163.88/32
+    semaphore_sources:
+      - 62.238.112.178
+      - 10.243.25.185
+      - 172.29.30.0/24
+  ci:
+    connection_names:
+      - ci.de.wahlberger.dev
+      - 10.243.73.1
+    connection_names_extra: []
+    owner_sources:
+      - 10.243.163.88/32
+    semaphore_sources:
+      - 10.243.25.185
+      - 172.29.30.0/24
+  edge:
+    connection_names:
+      - edge.de.wahlberger.dev
+      - edge.de.int.wahlberger.dev
+      - edge.de.int.wahlberger.dev.
+      - 10.243.203.116
+    connection_names_extra: []
+    owner_sources:
+      - 10.243.163.88/32
+    semaphore_sources:
+      - 62.238.112.178
+      - 10.243.25.185
+      - 172.29.30.0/24

@@ -1,0 +1,45 @@
+# {{ ansible_managed }}
+# step-ca, the SSH certificate authority (reqs/ssh-certificates-step-ca.md FR-01..05, 51).
+[Unit]
+Description=step-ca SSH certificate authority
+After=network-online.target
+Wants=network-online.target
+# Configuration, keys and database live on this mount (FR-42).
+RequiresMountsFor={{ step_ca_mount_path }}
+# Mails the owner via notify_failure after 5 failures in 10 minutes (FR-04); the unit
+# is in hush_recovery_units, so Hush also gets the recovery.
+OnFailure=notify-failure@%n.service
+
+[Container]
+ContainerName={{ step_ca_container_name }}
+# Pinned by digest (FR-51).
+Image={{ step_ca_image }}
+# Host networking (FR-01, like restic_server): a published port is DNATed and takes the
+# FORWARD path, which firewalld rich rules do not filter. In the host namespace the
+# traffic is INPUT, and the source-restricted rich rules on the CA port are the gate.
+Network=host
+# Numeric ids of {{ step_ca_user }}: never root (FR-51).
+User={{ step_ca_uid }}
+Group={{ step_ca_gid }}
+NoNewPrivileges=true
+DropCapability=ALL
+ReadOnly=true
+Environment=STEPPATH={{ step_ca_data_dir }}
+# Same path inside and outside, so ca.json names host paths. `:Z` relabels only these.
+Volume={{ step_ca_data_dir }}:{{ step_ca_data_dir }}:Z
+# Key passwords, read-only, from the root filesystem (outside every btrbk source, FR-43).
+Volume={{ step_ca_password_dir }}:{{ step_ca_password_dir }}:ro,Z
+# The image's entrypoint execs this once ca.json exists.
+Exec={{ step_ca_command }}
+
+[Service]
+# SIGHUP reloads ca.json and re-initialises an OIDC provisioner left Uninitialized
+# (FR-64; the reload watchdog uses `systemctl reload`).
+ExecReload=/usr/bin/podman kill --signal HUP {{ step_ca_container_name }}
+# SIGTERM (143) is the normal stop of a container; systemd would count it as a failure and fire OnFailure=.
+SuccessExitStatus=143
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

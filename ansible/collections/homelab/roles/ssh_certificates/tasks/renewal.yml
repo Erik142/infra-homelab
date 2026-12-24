@@ -1,0 +1,72 @@
+---
+# Daily host certificate renewal through step-ca's SSHPOP provisioner (FR-28..30,
+# NFR-01, NFR-02). The host proves possession of its current certificate and host key;
+# no password is on the host. A certificate with less than 10 d left is renewed, sshd is
+# reloaded so new connections get it, and a failure triggers the failure mail.
+# Oneshot + timer: not in hush_recovery_units.
+- name: Install the step CLI
+  community.general.zypper:
+    name: step-cli
+    state: present
+  register: ssh_certificates_step_cli
+
+- name: Look for the CA root certificate
+  ansible.builtin.stat:
+    path: "{{ ssh_certificates_ca_root_file }}"
+  register: ssh_certificates_root_stat
+
+# Not in --check when the step CLI would only now be installed.
+- name: Read the CA root certificate's fingerprint
+  ansible.builtin.command:
+    argv: [step, certificate, fingerprint, "{{ ssh_certificates_ca_root_file }}"]
+  register: ssh_certificates_root_fingerprint
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  when:
+    - ssh_certificates_root_stat.stat.exists
+    - not (ansible_check_mode and ssh_certificates_step_cli is changed)
+
+# step ca root refuses a root that does not have the pinned fingerprint. Only when the
+# file is missing or another root, so a normal run does not contact the CA.
+- name: Fetch the CA root certificate
+  ansible.builtin.command:
+    argv: [step, ca, root, "{{ ssh_certificates_ca_root_file }}", --force,
+           "--ca-url={{ ssh_certificates_ca_url }}", "--fingerprint={{ ssh_certificates_ca_root_fingerprint }}"]
+  changed_when: true
+  when: (ssh_certificates_root_fingerprint.stdout | default('') | trim) != ssh_certificates_ca_root_fingerprint
+
+- name: Set the CA root certificate's owner and mode
+  ansible.builtin.file:
+    path: "{{ ssh_certificates_ca_root_file }}"
+    state: file
+    owner: root
+    group: root
+    mode: "0644"
+  when: not ansible_check_mode or ssh_certificates_root_stat.stat.exists
+
+- name: Install the renewal script
+  ansible.builtin.template:
+    src: ssh-host-cert-renew.sh.j2
+    dest: "{{ ssh_certificates_renewal_script }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the renewal units
+  ansible.builtin.template:
+    src: "ssh-host-cert-renew.{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ ssh_certificates_renewal_unit }}.{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [service, timer]
+  register: ssh_certificates_renewal_units
+
+- name: Enable and start the renewal timer
+  ansible.builtin.systemd:
+    name: "{{ ssh_certificates_renewal_unit }}.timer"
+    enabled: true
+    state: started
+    daemon_reload: "{{ ssh_certificates_renewal_units is changed }}"
+  when: not ansible_check_mode

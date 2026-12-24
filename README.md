@@ -48,6 +48,59 @@ ansible-playbook wahlberger.homelab.nas
 Replace `nas` with `ops`, `ci` or `edge` for those hosts (ci needs its ZeroTier address,
 see `ansible/inventories/ci/`).
 
+## How I log in now
+
+Hosts accept short-lived SSH certificates from step-ca on `nas`: a 12 h `owner`
+certificate after a Pocket ID login, plus one break-glass key per host. Which host
+already requires them depends on the rollout phase; see
+[`docs/ssh-certificates-runbook.md`](docs/ssh-certificates-runbook.md). The Mac is not
+Ansible-managed, so this is set up by hand. It needs the home LAN or ZeroTier.
+
+1. **Install the `step` CLI and bootstrap the CA.** `brew install step`, then
+   `step ca bootstrap --ca-url https://nas.de.int.wahlberger.dev:9000 --fingerprint <root fingerprint>`
+   (the fingerprint is `ssh_ca_root_fingerprint` in `ansible/inventories/shared/ssh_ca.yml`).
+   The root stays in `~/.step`; it is not added to the macOS trust store.
+2. **Get a certificate.** Keep the certificate in its own agent, so the client offers
+   it first and the 1Password agent's keys never count against `MaxAuthTries 3`:
+
+   ```sh
+   ssh-agent -a ~/.ssh/step-agent.sock          # once after each boot
+   SSH_AUTH_SOCK=~/.ssh/step-agent.sock step ssh login <your email> --provisioner owner
+   ```
+
+   The browser opens Pocket ID (callback `http://127.0.0.1:10000`). The certificate
+   lasts 12 h; run the command again when it expires. Check with
+   `SSH_AUTH_SOCK=~/.ssh/step-agent.sock ssh-add -l`.
+3. **Trust the hosts' certificates.** Append the `@cert-authority` lines (active and
+   standby host CA key, every connection name) to `~/.ssh/known_hosts`:
+   `python3 ansible/scripts/ssh-known-hosts.py >> ~/.ssh/known_hosts` (needs PyYAML;
+   it prints nothing and exits 1 while the CA keys are empty).
+4. **Client config (`~/.ssh/config`, above any `Host *` that sets `IdentityAgent`).**
+   Use the names the certificate is accepted for (`BR-11`: LAN or ZeroTier names, not
+   the public ones):
+
+   ```
+   Host nas.de.int.wahlberger.dev ops.de.int.wahlberger.dev 10.243.73.1 edge.de.int.wahlberger.dev edge.de.int.wahlberger.dev.
+       User erikwahlberger
+       IdentityAgent ~/.ssh/step-agent.sock
+       StrictHostKeyChecking yes
+   ```
+
+   No `IdentitiesOnly` here: with it, ssh offers only keys named by an `IdentityFile`,
+   and the certificate in the agent is not named. The agent holds only the step
+   certificate, so it is the first and only offer.
+5. **Break-glass.** When Pocket ID or the CA is down, the Mac is off the LAN and off
+   ZeroTier, or the login goes over a public name, use the host's break-glass key
+   from 1Password: load it into a throwaway agent and use an entry with
+   `IdentitiesOnly yes`, the public half as `IdentityFile`, and a `known_hosts`
+   file of the plain host keys. Steps and config are in the
+   [runbook](docs/ssh-certificates-runbook.md#break-glass-use).
+
+The certificate permits only `permit-pty` and `permit-user-rc`: no port forwarding
+(`-L`, `-R`, `-D`), no agent forwarding and no X11 forwarding over a certificate
+login. The certificate also works only from the home LAN and the Mac's pinned
+ZeroTier address.
+
 ## CI and tests
 
 `.github/workflows/ci.yml` runs on every pull request and on pushes to `master`:

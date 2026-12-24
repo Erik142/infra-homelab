@@ -36,3 +36,11 @@ argument_specs:
         type: int
         required: false
         description: Time window (seconds) a run of consecutive failures must stay within to count as one streak.
+      notify_failure_state_units:
+        type: list
+        elements: str
+        required: false
+        description: >-
+          Units hush-unit-state reports to hush every 5 minutes (HUSH_STATE_UNITS). The
+          default is the nas list; each host sets its own in group_vars (nas adds
+          step-ca.service there while step_ca_enabled).

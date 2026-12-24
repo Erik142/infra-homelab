@@ -35,6 +35,12 @@
     # Harden the host before anything else listens on the network.
     - role: wahlberger.homelab.security
       tags: [security]
+    # SSH certificate trust (off until ssh_certificates_enabled). After security: it
+    # needs the hardened sshd_config with the drop-in Include at its end. The host
+    # certificate bootstrap inside is tagged never,ssh_host_cert_bootstrap
+    # (workstation only; Semaphore templates skip it).
+    - role: wahlberger.homelab.ssh_certificates
+      tags: [ssh_certificates]
     - role: wahlberger.homelab.reboot_notify
       tags: [reboot_notify]
     - role: wahlberger.homelab.firewall
@@ -58,6 +64,11 @@
       tags: [cloudflare_dns]
     - role: wahlberger.homelab.caddy
       tags: [caddy]
+    # Semaphore's short-lived SSH certificate (off until semaphore_ssh_cert_enabled).
+    # Before semaphore, which mounts its output directory. Workstation only:
+    # Semaphore templates skip the semaphore_ssh_cert tag (FR-19).
+    - role: wahlberger.homelab.semaphore_ssh_cert
+      tags: [semaphore_ssh_cert]
     - role: wahlberger.homelab.semaphore
       tags: [semaphore]
     # Hush alerting. ZeroTier only, behind caddy.

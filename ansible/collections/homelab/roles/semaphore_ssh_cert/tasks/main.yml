@@ -1,0 +1,13 @@
+---
+# Issues Semaphore's SSH certificate every 15 min (reqs/ssh-certificates-step-ca.md
+# FR-10..17). Enabled: inputs checked, then the step CLI, the root-only config and
+# password, the issuance script and its timer (enabled.yml). Disabled: the issuance is
+# removed (disabled.yml); on a host that never had it this changes nothing.
+# Applied from the workstation only: Semaphore templates skip the semaphore_ssh_cert tag.
+- name: Deploy the issuance
+  ansible.builtin.import_tasks: enabled.yml
+  when: semaphore_ssh_cert_enabled | bool
+
+- name: Remove the issuance
+  ansible.builtin.import_tasks: disabled.yml
+  when: not (semaphore_ssh_cert_enabled | bool)

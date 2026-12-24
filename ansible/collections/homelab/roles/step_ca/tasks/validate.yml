@@ -1,0 +1,214 @@
+---
+# Input checks. Every failure here happens before this role changes anything. Messages
+# name variables only, never a value: several inputs are Vault secrets.
+
+- name: Fail when a required input is empty
+  vars:
+    step_ca_empty_inputs: >-
+      {% set ns = namespace(empty=[]) %}
+      {% for name in step_ca_required_inputs %}
+      {% set value = lookup('ansible.builtin.vars', name, default='') %}
+      {% if value is none
+         or (value is mapping and value | length == 0)
+         or (value is string and value | trim | length == 0) %}
+      {% set ns.empty = ns.empty + [name] %}
+      {% endif %}
+      {% endfor %}
+      {{ ns.empty | to_json }}
+  ansible.builtin.assert:
+    that: step_ca_empty_inputs | from_json | length == 0
+    fail_msg: >-
+      step_ca_enabled is true, but these inputs are empty: {{ step_ca_empty_inputs | from_json | join(', ') }}.
+      Set them in inventories/nas/group_vars/all/step_ca.yml (secrets as vault_* in inventories/nas/ca_vault.yml);
+      the step_ca_ssh_*_public_key, step_ca_root_fingerprint and step_ca_owner_mac_address
+      defaults read inventories/shared/ssh_ca.yml. See roles/step_ca/README.md.
+    quiet: true
+
+# FR-02: only password-encrypted keys reach the host. step writes the intermediate as
+# legacy encrypted PEM (Proc-Type: 4,ENCRYPTED) and the SSH CA keys as encrypted PKCS#8.
+- name: Validate the private keys are password-encrypted PEM
+  vars:
+    step_ca_key_value: "{{ lookup('ansible.builtin.vars', item) | trim }}"
+  ansible.builtin.assert:
+    that:
+      - step_ca_key_value is match('-----BEGIN [A-Z ]*PRIVATE KEY-----\n')
+      - >-
+        step_ca_key_value is search('(?m)^(-----BEGIN ENCRYPTED PRIVATE KEY-----|Proc-Type: 4,ENCRYPTED)$')
+      - step_ca_key_value is search('-----END [A-Z ]*PRIVATE KEY-----$')
+    fail_msg: >-
+      {{ item }} is not a password-encrypted PEM private key (FR-02). Use the key
+      ceremony's vault-nas/ file as is (scripts/ssh-ca-ceremony.py).
+    quiet: true
+  loop: [step_ca_intermediate_key, step_ca_ssh_user_ca_key, step_ca_ssh_host_ca_key]
+
+- name: Validate the key passwords are single-line and long enough
+  vars:
+    step_ca_password_value: "{{ lookup('ansible.builtin.vars', item) | trim }}"
+  ansible.builtin.assert:
+    that:
+      - step_ca_password_value | length >= 22
+      - step_ca_password_value is not search('\s')
+    fail_msg: >-
+      {{ item }} must be one line of at least 22 characters (128 bit in base64), as the
+      key ceremony writes it.
+    quiet: true
+  loop: [step_ca_intermediate_password, step_ca_ssh_user_ca_password, step_ca_ssh_host_ca_password]
+
+- name: Validate the passwords are all different
+  ansible.builtin.assert:
+    that:
+      - >-
+        [step_ca_intermediate_password, step_ca_ssh_user_ca_password, step_ca_ssh_host_ca_password]
+        | map('trim') | unique | length == 3
+    fail_msg: step_ca_intermediate_password, step_ca_ssh_user_ca_password and step_ca_ssh_host_ca_password must all differ.
+    quiet: true
+
+- name: Validate the certificates, fingerprint and SSH CA public keys
+  ansible.builtin.assert:
+    that:
+      - step_ca_root_certificate | trim is match('-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+\n-----END CERTIFICATE-----$')
+      - step_ca_intermediate_certificate | trim is match('-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+\n-----END CERTIFICATE-----$')
+      - step_ca_root_fingerprint is match('^[0-9a-f]{64}$')
+      - step_ca_ssh_user_ca_public_key is match('^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/]+={0,2}( \S.*)?$')
+      - step_ca_ssh_host_ca_public_key is match('^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/]+={0,2}( \S.*)?$')
+      - step_ca_ssh_user_ca_public_key.split()[1] != step_ca_ssh_host_ca_public_key.split()[1]
+    fail_msg: >-
+      step_ca_root_certificate and step_ca_intermediate_certificate must be one PEM
+      certificate each, step_ca_root_fingerprint 64 lowercase hex digits, and
+      step_ca_ssh_user_ca_public_key / step_ca_ssh_host_ca_public_key two different
+      OpenSSH public keys (inventories/shared/ssh_ca.yml).
+    quiet: true
+
+# The JWK keys go into ca.json as they are; a private member ("d") would publish the key.
+- name: Validate the JWK provisioner keys
+  vars:
+    step_ca_jwk: "{{ lookup('ansible.builtin.vars', item ~ '_key') }}"
+    step_ca_jwe: "{{ lookup('ansible.builtin.vars', item ~ '_encrypted_key') | trim }}"
+  ansible.builtin.assert:
+    that:
+      - step_ca_jwk is mapping
+      - step_ca_jwk.kty | default('') in ['EC', 'OKP']
+      - step_ca_jwk.kid | default('') | length > 0
+      - "'d' not in step_ca_jwk"
+      - step_ca_jwe is match('^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]*){4}$')
+    fail_msg: >-
+      {{ item }}_key must be the public JWK mapping (*.pub.json, no private "d" member)
+      and {{ item }}_encrypted_key the compact encrypted key (*.key.jwe) from the key
+      ceremony's public/ directory.
+    quiet: true
+  loop: [step_ca_semaphore_provisioner, step_ca_host_bootstrap_provisioner]
+
+- name: Validate the JWK provisioner keys are different
+  ansible.builtin.assert:
+    that: step_ca_semaphore_provisioner_key.kid != step_ca_host_bootstrap_provisioner_key.kid
+    fail_msg: step_ca_semaphore_provisioner_key and step_ca_host_bootstrap_provisioner_key are the same key.
+    quiet: true
+
+# These values end up in ca.json and in certificates; the character sets keep them inert.
+- name: Validate the owner identity and the OIDC client
+  ansible.builtin.assert:
+    that:
+      - step_ca_owner_subject is match('^[A-Za-z0-9._@:+-]{1,128}$')
+      - step_ca_owner_email is match('^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$')
+      - step_ca_oidc_client_id is match('^[A-Za-z0-9._-]{1,128}$')
+      - step_ca_oidc_client_secret is not search('\s')
+      - >-
+        step_ca_oidc_configuration_endpoint is match('^(https://[A-Za-z0-9.-]+(:[0-9]+)?|http://127\.0\.0\.1:[0-9]+)/(.*/)?\.well-known/openid-configuration$')
+      - step_ca_oidc_listen_address is match('^127\.0\.0\.1:[0-9]+$')
+      - step_ca_owner_principal is match('^[a-z][a-z0-9_-]*$')
+      - step_ca_semaphore_principal is match('^[a-z][a-z0-9_-]*$')
+      - step_ca_owner_principal != step_ca_semaphore_principal
+    fail_msg: >-
+      step_ca_owner_subject, step_ca_owner_email, step_ca_oidc_client_id,
+      step_ca_oidc_client_secret, step_ca_oidc_configuration_endpoint (https, or http on
+      127.0.0.1 for a test issuer), step_ca_oidc_listen_address (127.0.0.1:port) or the
+      principals have an invalid form. See roles/step_ca/README.md.
+    quiet: true
+
+# FR-11, FR-49, FR-56: the source lists and host names that go into the templates.
+- name: Validate the source lists and host names
+  vars:
+    step_ca_cidr: '^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(/([0-9]|[12][0-9]|3[0-2]))?$'
+  ansible.builtin.assert:
+    that:
+      - step_ca_owner_sources | length > 0
+      - step_ca_owner_sources | reject('match', step_ca_cidr) | list | length == 0
+      - step_ca_owner_mac_address is match(step_ca_cidr)
+      - step_ca_semaphore_sources | length > 0
+      - step_ca_semaphore_sources | reject('match', step_ca_cidr) | list | length == 0
+      - (step_ca_owner_sources + step_ca_semaphore_sources) | select('search', '/0$') | list | length == 0
+      - step_ca_host_principal_groups | length > 0
+      - step_ca_host_principal_groups | select('equalto', []) | list | length == 0
+      - step_ca_host_principal_groups | flatten | reject('match', '^[A-Za-z0-9][A-Za-z0-9.-]*$') | list | length == 0
+    fail_msg: >-
+      The owner sources (ssh_ca_hosts.*.owner_sources plus step_ca_owner_mac_address/32),
+      step_ca_semaphore_sources and the host names (ssh_ca_hosts.*.connection_names) must
+      be non-empty lists of IPv4 addresses or CIDRs (never /0) and of DNS names or IPs.
+    quiet: true
+
+# FR-51 and the URL the clients use.
+- name: Validate the image, account and URL
+  ansible.builtin.assert:
+    that:
+      - step_ca_image is search('@sha256:[0-9a-f]{64}$')
+      - step_ca_account_uid | int > 0
+      - step_ca_account_uid | int < 1000
+      - step_ca_account_gid | int > 0
+      - step_ca_url is match('^https://[A-Za-z0-9.-]+:[0-9]+/?$')
+      - step_ca_url | urlsplit('port') | int == step_ca_port | int
+      - (step_ca_url | urlsplit('hostname')) in step_ca_dns_names
+      - "'127.0.0.1' in step_ca_dns_names"
+    fail_msg: >-
+      step_ca_image must be pinned by digest, step_ca_account_uid/gid must be 1..999
+      (never root), and step_ca_url (ssh_ca_url) must be https://<name>:{{ step_ca_port }}
+      with <name> and 127.0.0.1 in step_ca_dns_names.
+    quiet: true
+
+# FR-42, FR-43: data in a btrbk source, passwords outside all of them.
+- name: Validate the data and password directories against the btrbk sources
+  vars:
+    step_ca_sources_slash: "{{ step_ca_backup_sources | map('ansible.builtin.normpath') | map('regex_replace', '/?$', '/') | list }}"
+    step_ca_data_slash: "{{ (step_ca_data_dir | ansible.builtin.normpath) ~ '/' }}"
+    step_ca_password_slash: "{{ (step_ca_password_dir | ansible.builtin.normpath) ~ '/' }}"
+    step_ca_dir_check: >-
+      {% set ns = namespace(data=false, password=false) %}
+      {% for source in (step_ca_sources_slash | list) + ['/mnt/data/', '/mnt/containers/'] %}
+      {% if step_ca_data_slash.startswith(source) and source in step_ca_sources_slash %}{% set ns.data = true %}{% endif %}
+      {% if step_ca_password_slash.startswith(source) %}{% set ns.password = true %}{% endif %}
+      {% endfor %}
+      {{ {'data_backed_up': ns.data, 'password_backed_up': ns.password} | to_json }}
+  ansible.builtin.assert:
+    that:
+      - (step_ca_dir_check | from_json).data_backed_up
+      - not (step_ca_dir_check | from_json).password_backed_up
+      - step_ca_password_slash.startswith('/etc/')
+      - step_ca_data_slash.startswith((step_ca_mount_path | ansible.builtin.normpath) ~ '/')
+    fail_msg: >-
+      step_ca_data_dir ({{ step_ca_data_dir }}) must be below step_ca_mount_path and a
+      btrbk source ({{ step_ca_backup_sources | join(', ') }}), so the daily snapshot holds
+      the CA (FR-42); step_ca_password_dir ({{ step_ca_password_dir }}) must be below /etc
+      and outside every btrbk source (FR-43).
+    quiet: true
+
+# FR-01: the CA port is opened by the firewall role for exactly step_ca_allowed_sources
+# and nowhere else. Checked here because the CA listens on every interface. No default
+# for the firewall lists: an undefined or broken expression must fail, not pass as [].
+- name: Validate the firewall rules for the CA port
+  vars:
+    step_ca_expected_rules: >-
+      {{ step_ca_allowed_sources
+      | map('regex_replace', '^(.*)$', 'rule family="ipv4" source address="\1" port port="' ~ step_ca_port ~ '" protocol="tcp" accept')
+      | list }}
+  ansible.builtin.assert:
+    that:
+      - step_ca_allowed_sources | length > 0
+      - step_ca_allowed_sources | select('search', '/0$') | list | length == 0
+      - ((firewall_rich_rules + firewall_extra_rich_rules)
+        | select('search', 'port="' ~ step_ca_port ~ '"') | list) == step_ca_expected_rules
+      - (step_ca_port ~ '/tcp') not in firewall_allowed_ports
+    fail_msg: >-
+      The rich rules for port {{ step_ca_port }} must be exactly one accept rule per
+      step_ca_allowed_sources entry ({{ step_ca_allowed_sources | join(', ') }}), and
+      {{ step_ca_port }}/tcp must not be in firewall_allowed_ports (FR-01). Build them in
+      group_vars like restic_server's.
+    quiet: true
