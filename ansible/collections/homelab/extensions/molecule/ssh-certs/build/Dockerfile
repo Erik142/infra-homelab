@@ -11,7 +11,13 @@ FROM docker.io/smallstep/step-ca@sha256:6ff9152b060fda4002b866be24f483d2ec306e73
 
 FROM ${BASE_IMAGE}
 COPY --from=step-ca /usr/local/bin/step-ca /usr/local/bin/step-ca
-RUN zypper --non-interactive install --no-recommends step-cli && \
+# Retried with fresh metadata: a Tumbleweed mirror in mid-publish can lack a package
+# for a moment ("No provider of 'step-cli' found").
+RUN for attempt in 1 2 3; do \
+        zypper --non-interactive refresh --force && \
+        zypper --non-interactive install --no-recommends step-cli && break; \
+        sleep 30; \
+    done && \
     zypper clean --all && \
     /usr/local/bin/step-ca version && \
     step version
