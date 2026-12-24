@@ -5,6 +5,7 @@
   hosts: ops
   gather_facts: false
   become: true
+  tags: [molecule-verify]
   tasks:
     - name: Dump the effective sshd configuration
       ansible.builtin.command: sshd -T

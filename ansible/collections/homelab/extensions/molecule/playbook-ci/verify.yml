@@ -8,6 +8,7 @@
   hosts: ci
   gather_facts: false
   become: true
+  tags: [molecule-verify]
   vars:
     ci_runner_quadlet: /var/lib/forgejo-runner/.config/containers/systemd/forgejo-runner.container
     ci_runner_config: /var/lib/forgejo-runner/config/config.yaml

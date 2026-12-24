@@ -4,7 +4,8 @@
 - name: Prepare the container
   # molecule's tags option (the playbook's --tags) applies to every playbook it runs.
   # Without this, the untagged tasks here would be filtered out and never run.
-  tags: [always]
+  # Not `always`: molecule.yml skips that tag, and the skip list wins.
+  tags: [molecule-verify]
   hosts: all
   become: true
   gather_facts: false
