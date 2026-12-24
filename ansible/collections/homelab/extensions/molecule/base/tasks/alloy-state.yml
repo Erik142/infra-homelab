@@ -1,0 +1,13 @@
+---
+# Records everything the alloy role can change, as text that a test compares before and
+# after a run: file modes, times and sizes, the package, the locks and the process.
+- name: Record the state the alloy role manages
+  ansible.builtin.shell: |
+    set -o pipefail
+    find /etc/zypp /etc/alloy /etc/sysconfig /etc/systemd/system -type f -printf '%p %m %T@ %s\n' | sort
+    rpm -q alloy
+    systemctl show alloy.service -p MainPID -p ActiveState -p NRestarts
+  args:
+    executable: /bin/bash
+  register: base_alloy_state
+  changed_when: false

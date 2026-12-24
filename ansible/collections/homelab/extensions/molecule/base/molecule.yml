@@ -13,9 +13,9 @@ platforms:
     image: homelab-molecule:tumbleweed
     pre_build_image: true
     privileged: true
-    cgroupns_mode: host
-    volumes:
-      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    # Its own cgroup tree, as on a real host. With the host's tree journald looks for a unit's
+    # LogFilterPatterns at a path that does not exist and ignores them.
+    cgroupns_mode: private
     tmpfs:
       - /run
       - /run/lock
@@ -58,6 +58,17 @@ provisioner:
         semaphore_ssh_cert_ca_fingerprint: abababababababababababababababababababababababababababababababab
         semaphore_ssh_cert_provisioner_password: molecule-fake-provisioner-password-never-used
         semaphore_ssh_cert_source_list: [192.0.2.0/24, 198.51.100.7]
+        # The push endpoints are the stand-in from prepare.yml, never Grafana Cloud.
+        alloy_loki_url: http://127.0.0.1:3199/loki/api/v1/push
+        alloy_loki_username: "100001"
+        alloy_prometheus_url: http://127.0.0.1:3199/api/prom/push
+        alloy_prometheus_username: "200002"
+        alloy_token: molecule-fake-alloy-token
+        # Unquoted on purpose: a boolean has to pass the role's argument check.
+        alloy_containers_enabled: true
+        alloy_drop_units: [molecule-dropped.service, molecule-dropped-user.service]
+        # What verify expects on a host without ZFS (not a role variable).
+        base_alloy_host_collectors: [cpu, diskstats, filesystem, loadavg, meminfo, netdev]
   env:
     # Per-task timings in the job log (the repo's ansible.cfg enables the same callback).
     ANSIBLE_CALLBACKS_ENABLED: ansible.posix.profile_tasks

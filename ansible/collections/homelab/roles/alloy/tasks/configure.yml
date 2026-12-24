@@ -1,0 +1,90 @@
+---
+# The package makes /etc/alloy group-writable for the service account, which could then
+# replace its own config and env file.
+- name: Make the configuration directory writable by root only
+  ansible.builtin.file:
+    path: /etc/alloy
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# Before the credentials: a config that fails validation stops the role here.
+- name: Write the config
+  ansible.builtin.import_tasks: config.yml
+
+- name: Write the credentials
+  ansible.builtin.template:
+    src: alloy.env.j2
+    dest: /etc/alloy/alloy.env
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  diff: false
+  notify: Restart alloy
+
+- name: Create the drop-in directory for alloy.service
+  ansible.builtin.file:
+    path: /etc/systemd/system/alloy.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# The log limit belongs to the syslog cap: Alloy logs a warning for every invalid packet,
+# and its own journal entries are shipped as well.
+- name: Load the credentials, report failures and restrict the service
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/alloy.service.d/alloy-role.conf
+    content: |
+      # Written by the alloy role.
+      [Unit]
+      OnFailure=notify-failure@%n.service
+
+      [Service]
+      # Read by systemd as root.
+      EnvironmentFile=/etc/alloy/alloy.env
+      # Drops debug and info lines, except the one about a push that will be retried.
+      LogFilterPatterns=~level=(debug|info) msg=.(?!error sending batch)
+      LogRateLimitIntervalSec=30s
+      LogRateLimitBurst=100
+      # Alloy needs no privileges. ProtectSystem and ProtectHome are left out: they change the
+      # mounts that the filesystem metrics report.
+      NoNewPrivileges=yes
+      CapabilityBoundingSet=
+      RestrictSUIDSGID=yes
+      LockPersonality=yes
+      RestrictNamespaces=yes
+      RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+      MemoryMax=1G
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart alloy
+
+- name: Set the command line options
+  ansible.builtin.template:
+    src: sysconfig.j2
+    dest: /etc/sysconfig/alloy
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart alloy
+
+# Now, not at the end of the play: a role that fails later would leave the old config running.
+- name: Restart Alloy now if its config, credentials or unit changed
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start Alloy
+  ansible.builtin.systemd:
+    name: alloy.service
+    enabled: true
+    state: started
+    daemon_reload: true
+  register: alloy_service
+  # --check on a fresh host: the package that brings the unit was only simulated. Only
+  # that exact miss is tolerated, and only in check mode; a real run still fails.
+  failed_when:
+    - alloy_service is failed
+    - not (ansible_check_mode and (alloy_service.msg | default('')) is search('Could not find the requested service'))

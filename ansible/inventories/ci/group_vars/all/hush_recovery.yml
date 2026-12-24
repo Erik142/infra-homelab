@@ -4,6 +4,7 @@
 # A drop-in restart of zerotier.service drops the ZeroTier link this run connects
 # over: run the apply in a window where that is acceptable.
 hush_recovery_units:
+  - alloy.service
   - beszel-agent.service
   - ssh-login-notify.service
   - zerotier.service

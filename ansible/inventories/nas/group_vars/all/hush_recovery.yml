@@ -6,6 +6,7 @@
 hush_recovery_units: >-
   {{ hush_recovery_units_base + (['step-ca.service'] if step_ca_enabled | default(false) | bool else []) }}
 hush_recovery_units_base:
+  - alloy.service
   - beszel-agent.service
   - caddy.service
   - forgejo.service

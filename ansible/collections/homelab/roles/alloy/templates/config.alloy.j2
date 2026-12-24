@@ -1,0 +1,209 @@
+{# to_json turns a regex into an Alloy string: both use the same quoting and escapes. #}
+{% set levels = ['emerg', 'alert', 'crit', 'error', 'warning', 'notice', 'info', 'debug'] %}
+{% set dropped_levels = levels[levels.index(alloy_journal_min_level) + 1:] %}
+{% set containers = alloy_containers_enabled | string | lower %}
+{% set collectors = ['cpu', 'diskstats', 'filesystem', 'loadavg', 'meminfo', 'netdev'] %}
+{% set collectors = collectors + (['zfs'] if alloy_zfs_module.stat.exists else []) %}
+{% set collectors = collectors + (['systemd'] if alloy_systemd_collector_enabled else []) %}
+// Written by the alloy role. The credentials come from /etc/alloy/alloy.env.
+// Alloy logs a failed Loki push that it will retry at debug level only. The systemd
+// drop-in alloy-role.conf keeps all other debug and info lines out of the journal.
+logging {
+	level = "debug"
+}
+{% if alloy_journal_enabled %}
+
+loki.relabel "journal" {
+	forward_to = []
+
+	rule {
+		source_labels = ["__journal__systemd_unit"]
+		target_label  = "unit"
+	}
+
+	// A user service: the system unit above is only user@<uid>.service.
+	rule {
+		source_labels = ["__journal__systemd_user_unit"]
+		regex         = "(.+)"
+		target_label  = "unit"
+	}
+{% if alloy_drop_units %}
+
+	rule {
+		source_labels = ["unit"]
+		regex         = {{ alloy_drop_units | map('regex_escape') | join('|') | to_json }}
+		action        = "drop"
+	}
+{% endif %}
+{% if dropped_levels %}
+
+	rule {
+		source_labels = ["__journal_priority_keyword"]
+		regex         = {{ dropped_levels | join('|') | to_json }}
+		action        = "drop"
+	}
+{% endif %}
+
+	// Only known levels: an entry without a valid priority gets no level label.
+	rule {
+		source_labels = ["__journal_priority_keyword"]
+		regex         = {{ ('(' ~ levels | join('|') ~ ')') | to_json }}
+		target_label  = "level"
+	}
+
+	// Names that are new on every run: libpod scopes, Podman healthchecks, login
+	// sessions and systemd-run units. One label value each would create a new Loki stream every time.
+	rule {
+		source_labels = ["unit"]
+		regex         = {{ [
+	'libpod-(conmon-)?[0-9a-f]{64}\.scope',
+	'(libpod-healthcheck-)?[0-9a-f]{64}(-[0-9a-f]+)?\.(service|timer)',
+	'run-[pru][0-9a-f]+(-i[0-9]+)?\.(scope|service|timer)',
+	'session-c?[0-9]+\.scope',
+] | join('|') | to_json }}
+		target_label  = "unit"
+		replacement   = "transient"
+	}
+{% if containers == 'true' or (containers == 'auto' and alloy_podman.stat.exists) %}
+
+	rule {
+		source_labels = ["__journal_container_name"]
+		target_label  = "container"
+	}
+
+	// CI job containers.
+	rule {
+		source_labels = ["container"]
+		regex         = "(FORGEJO|GITEA)-ACTIONS-TASK-.*"
+		target_label  = "container"
+		replacement   = "transient"
+	}
+{% endif %}
+}
+
+loki.source.journal "default" {
+	relabel_rules = loki.relabel.journal.rules
+	labels        = {
+		host = "{{ inventory_hostname_short }}",
+		job  = "journal",
+	}
+	forward_to = [loki.write.grafana_cloud.receiver]
+}
+{% endif %}
+{% if alloy_syslog_enabled %}
+
+loki.relabel "syslog" {
+	forward_to = []
+
+	// The sender chooses the host name. Each value would be a new Loki stream, so only the
+	// router's own name is kept.
+	rule {
+		target_label = "hostname"
+		replacement  = "other"
+	}
+
+	rule {
+		source_labels = ["__syslog_message_hostname"]
+		regex         = {{ ('(' ~ alloy_syslog_hostname | regex_escape ~ ')') | to_json }}
+		target_label  = "hostname"
+	}
+
+	rule {
+		source_labels = ["__syslog_message_severity"]
+		target_label  = "severity"
+	}
+
+	rule {
+		source_labels = ["__syslog_message_facility"]
+		target_label  = "facility"
+	}
+}
+
+loki.source.syslog "router" {
+{% for protocol in ['tcp', 'udp'] %}
+	listener {
+		address       = "0.0.0.0:1514"
+		protocol      = "{{ protocol }}"
+		syslog_format = "rfc3164"
+		labels        = {
+			job    = "syslog",
+			source = "mikrotik-rb4011",
+		}
+	}
+
+{% endfor %}
+	relabel_rules = loki.relabel.syslog.rules
+	forward_to    = [loki.process.syslog.receiver]
+}
+
+// Anyone on the router's network can send syslog. This caps what is forwarded, for both
+// protocols together, at about 19 GB a month of 150-byte lines.
+loki.process "syslog" {
+	stage.limit {
+		rate  = 50
+		burst = 500
+		drop  = true
+	}
+
+	forward_to = [loki.write.syslog.receiver]
+}
+{% endif %}
+{# One queue per sender type: a flood of syslog cannot hold back the journal. #}
+{% for queue in ['grafana_cloud'] + (['syslog'] if alloy_syslog_enabled else []) %}
+
+loki.write "{{ queue }}" {
+	endpoint {
+		url = sys.env("GRAFANA_CLOUD_LOKI_URL")
+
+		// 0 retries without end. The queue blocks when it is full, so during an outage the
+		// journal reader waits instead of losing entries.
+		max_backoff_period  = "30s"
+		max_backoff_retries = 0
+
+		basic_auth {
+			username = sys.env("GRAFANA_CLOUD_LOKI_USERNAME")
+			password = sys.env("GRAFANA_CLOUD_TOKEN")
+		}
+	}
+}
+{% endfor %}
+{% if alloy_metrics_enabled %}
+
+prometheus.exporter.unix "default" {
+	set_collectors = {{ collectors | to_json }}
+
+	filesystem {
+		mount_points_exclude = "^/(dev|proc|run|sys|var/lib/(containers|docker))($|/)"
+	}
+
+	netdev {
+		device_exclude = "^(veth.*|podman[0-9]+|cni-.*|docker[0-9]+|br-[0-9a-f]{12})$"
+	}
+}
+
+discovery.relabel "unix" {
+	targets = prometheus.exporter.unix.default.targets
+
+	rule {
+		target_label = "instance"
+		replacement  = "{{ inventory_hostname_short }}"
+	}
+}
+
+prometheus.scrape "unix" {
+	targets         = discovery.relabel.unix.output
+	scrape_interval = "60s"
+	forward_to      = [prometheus.remote_write.grafana_cloud.receiver]
+}
+
+prometheus.remote_write "grafana_cloud" {
+	endpoint {
+		url = sys.env("GRAFANA_CLOUD_PROMETHEUS_URL")
+
+		basic_auth {
+			username = sys.env("GRAFANA_CLOUD_PROMETHEUS_USERNAME")
+			password = sys.env("GRAFANA_CLOUD_TOKEN")
+		}
+	}
+}
+{% endif %}

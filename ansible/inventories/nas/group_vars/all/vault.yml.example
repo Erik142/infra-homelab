@@ -159,3 +159,11 @@ vault_n8n_diag_ssh_key: |
 # Pull requests read, Actions read (CI runs and failed-run logs). Checks is not a fine-grained
 # token permission (GitHub Apps only). Nothing else; Workflows stays off.
 vault_n8n_github_token: "REPLACE-with-fine-grained-github-token"
+
+# Grafana Cloud stack for the alloy role: push URLs, instance IDs and an access policy token
+# with the scopes logs:write and metrics:write. See roles/alloy/README.md.
+vault_alloy_loki_url: "REPLACE-with-grafana-cloud-loki-push-url"
+vault_alloy_loki_username: "REPLACE-with-grafana-cloud-loki-instance-id"
+vault_alloy_prometheus_url: "REPLACE-with-grafana-cloud-prometheus-remote-write-url"
+vault_alloy_prometheus_username: "REPLACE-with-grafana-cloud-prometheus-instance-id"
+vault_alloy_token: "REPLACE-with-grafana-cloud-access-policy-token"

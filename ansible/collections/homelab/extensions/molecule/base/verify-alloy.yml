@@ -1,0 +1,379 @@
+---
+# Asserts for the alloy role. Imported by verify.yml. The push endpoints are the local
+# stand-in (stub/push_standin.py): nothing here reaches Grafana Cloud.
+#
+# The version change comes after everything that expects the pinned version.
+- name: Verify the alloy install, its secrets and the push path
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Read the role defaults
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../roles/alloy/defaults/main.yml"
+        name: base_alloy_defaults
+
+    - name: Read the installed Alloy version and vendor  # noqa: command-instead-of-module
+      ansible.builtin.command: rpm -q --queryformat '%{VERSION}|%{VENDOR}' alloy
+      register: base_alloy_rpm
+      changed_when: false
+
+    - name: List the zypper package locks
+      ansible.builtin.command: zypper --xmlout locks
+      register: base_alloy_locks
+      changed_when: false
+
+    - name: Assert the pinned version is installed and locked
+      ansible.builtin.assert:
+        that:
+          - base_alloy_rpm.stdout == base_alloy_defaults.alloy_version ~ '|Grafana Labs'
+          - base_alloy_locks.stdout is search('<name>alloy</name>')
+
+    - name: Read the repository file
+      ansible.builtin.command: cat /etc/zypp/repos.d/grafana.repo
+      register: base_alloy_repo
+      changed_when: false
+
+    - name: Assert other zypper runs neither contact nor prefer the repository
+      ansible.builtin.assert:
+        that:
+          - "'autorefresh=0' in base_alloy_repo.stdout_lines"
+          - "'priority=150' in base_alloy_repo.stdout_lines"
+
+    - name: Read the restrictions of the running process
+      ansible.builtin.shell: |
+        set -o pipefail
+        grep -E '^(NoNewPrivs|CapBnd):' "/proc/$(systemctl show alloy.service -p MainPID --value)/status" | tr -d '\t'
+        systemctl show alloy.service -p RestrictSUIDSGID -p LockPersonality -p RestrictNamespaces -p MemoryMax
+        systemctl show alloy.service -p RestrictAddressFamilies --value | tr ' ' '\n' | sort | paste -s -d ' '
+      args:
+        executable: /bin/bash
+      register: base_alloy_restrictions
+      changed_when: false
+
+    - name: Assert the service is restricted
+      ansible.builtin.assert:
+        that: base_alloy_restrictions.stdout_lines | sort == expected | sort
+      vars:
+        expected:
+          - NoNewPrivs:1
+          - CapBnd:0000000000000000
+          - RestrictSUIDSGID=yes
+          - LockPersonality=yes
+          - RestrictNamespaces=yes
+          - MemoryMax=1073741824
+          - AF_INET AF_INET6 AF_NETLINK AF_UNIX
+
+    - name: Read how the service runs  # noqa: command-instead-of-module
+      ansible.builtin.command: systemctl show alloy.service -p User -p ActiveState -p UnitFileState
+      register: base_alloy_unit
+      changed_when: false
+
+    - name: Read the groups of the service account
+      ansible.builtin.command: id --name --groups alloy
+      register: base_alloy_groups
+      changed_when: false
+
+    - name: Assert the service is enabled and does not run as root
+      ansible.builtin.assert:
+        that:
+          - base_alloy_unit.stdout_lines | sort == ['ActiveState=active', 'UnitFileState=enabled', 'User=alloy']
+          - "'systemd-journal' in base_alloy_groups.stdout.split()"
+          - "'root' not in base_alloy_groups.stdout.split()"
+
+    - name: Choose a marker that no earlier run used
+      ansible.builtin.set_fact:
+        base_alloy_marker: "molecule-alloy-{{ lookup('ansible.builtin.password', '/dev/null', length=12, chars=['ascii_lowercase']) }}"
+
+    - name: Write one journal entry
+      ansible.builtin.command:
+        cmd: systemd-cat --identifier=molecule-alloy --priority=info
+        stdin: "{{ base_alloy_marker }} arrival"
+      changed_when: false
+
+    - name: Collect what arrived
+      ansible.builtin.include_tasks: tasks/alloy-pushed.yml
+      vars:
+        base_alloy_last: arrival
+
+    - name: Assert the journal entry arrives with its labels and the credentials
+      ansible.builtin.assert:
+        that:
+          - base_alloy_pushed | length == 1
+          - base_alloy_pushed[0].labels.job == 'journal'
+          - base_alloy_pushed[0].labels.host == inventory_hostname_short
+          - base_alloy_pushed[0].user == alloy_loki_username
+          - base_alloy_pushed[0].password_sha256 == alloy_token | hash('sha256')
+
+    # no_log: ansible would otherwise log the token to the journal, which is searched too.
+    # /root/.ansible holds this task's own module file, with its arguments, while it runs.
+    - name: Search the disk for the token
+      ansible.builtin.command:
+        cmd: grep -rlF --exclude-dir=.ansible -f - /etc /usr/lib/systemd /usr/lib/alloy /var/lib /var/log /run /root /tmp
+        stdin: "{{ alloy_token }}"
+      register: base_alloy_token_files
+      changed_when: false
+      failed_when: base_alloy_token_files.rc not in [0, 2]
+      no_log: true
+
+    - name: Stat the env file
+      ansible.builtin.stat:
+        path: /etc/alloy/alloy.env
+      register: base_alloy_env
+
+    - name: List the components in the UI API
+      ansible.builtin.uri:
+        url: http://127.0.0.1:12345/api/v0/web/components
+        return_content: true
+      register: base_alloy_components
+
+    - name: Read each component's detail from the UI API
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:12345/api/v0/web/components/{{ item }}"
+        return_content: true
+      loop: "{{ base_alloy_components.content | from_json | map(attribute='localID') }}"
+      register: base_alloy_details
+
+    - name: Request a support bundle
+      ansible.builtin.uri:
+        url: http://127.0.0.1:12345/-/support
+        status_code: 403
+
+    # Both credentials differ from the converged ones, so the run has to report the env
+    # file as changed. A changed listen address proves that diffs are printed at all.
+    - name: Run the role in diff mode with a new token
+      ansible.builtin.include_tasks: tasks/alloy-check-run.yml
+      vars:
+        base_alloy_check_vars:
+          alloy_token: molecule-fake-rotated-token
+          alloy_ui_listen_address: 127.0.0.1:12399
+          # Unquoted booleans have to pass the argument check (host_vars covers true).
+          alloy_containers_enabled: false
+
+    - name: Assert the token is only in the env file
+      ansible.builtin.assert:
+        that:
+          - base_alloy_token_files.stdout_lines == ['/etc/alloy/alloy.env']
+          - base_alloy_env.stat.mode == '0600'
+          - base_alloy_env.stat.pw_name == 'root'
+          - base_alloy_env.stat.gr_name == 'root'
+          - base_alloy_details.results | length >= 2
+          - base_alloy_details.results | selectattr('content', 'search', alloy_token) | length == 0
+          - base_alloy_details.results | selectattr('content', 'search', '"password"') | length == 2
+          - base_alloy_check.stdout is search('\+.*127\.0\.0\.1:12399')
+          - base_alloy_check.stdout is not search('molecule-fake-rotated-token')
+          - alloy_token not in base_alloy_check.stdout
+        fail_msg: "files that hold the token: {{ base_alloy_token_files.stdout_lines | join(', ') }}"
+
+    - name: Assert missing credentials stop the role before any change
+      ansible.builtin.include_tasks: tasks/alloy-refused.yml
+      vars:
+        base_alloy_bad: { input: "{{ base_alloy_empty }}", value: "", message: "vault_alloy_{{ base_alloy_empty }}\\b" }
+      loop: [loki_url, loki_username, prometheus_url, prometheus_username, token]
+      loop_control:
+        loop_var: base_alloy_empty
+
+    - name: Assert invalid input values are refused
+      ansible.builtin.include_tasks: tasks/alloy-refused.yml
+      loop:
+        # `vault_alloy_token:` without a value.
+        - { input: token, value: null, message: "vault_alloy_token\\b" }
+        - { input: containers_enabled, value: maybe, message: value of alloy_containers_enabled must be one of }
+        - { input: journal_min_level, value: verbose, message: value of alloy_journal_min_level must be one of }
+      loop_control:
+        loop_var: base_alloy_bad
+
+# 1.22.0 is older than the pinned version. The repository then has something newer to
+# propose, and only the lock can stop an update run. The first attempt fails on purpose.
+# The container stays on 1.22.0: run converge before another `molecule verify`.
+- name: Verify a version change without and with the repository, and the version lock
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Record the state before the failing run
+      ansible.builtin.include_tasks: tasks/alloy-state.yml
+
+    - name: Remember the state before the failing run
+      ansible.builtin.set_fact:
+        base_alloy_state_before: "{{ base_alloy_state.stdout }}"
+        base_alloy_failed_task: ""
+
+    # /etc/hosts is a Docker bind mount: it can only be written in place.
+    - name: Apply another alloy_version while rpm.grafana.com is unreachable
+      block:
+        - name: Point rpm.grafana.com at a closed port
+          ansible.builtin.lineinfile:
+            path: /etc/hosts
+            line: 127.0.0.1 rpm.grafana.com
+            unsafe_writes: true
+
+        - name: Apply the role
+          ansible.builtin.include_role:
+            name: wahlberger.homelab.alloy
+          vars:
+            alloy_version: 1.22.0
+      rescue:
+        - name: Remember which task failed
+          ansible.builtin.set_fact:
+            base_alloy_failed_task: "{{ ansible_failed_task.name }}"
+      always:
+        - name: Make rpm.grafana.com reachable again
+          ansible.builtin.lineinfile:
+            path: /etc/hosts
+            line: 127.0.0.1 rpm.grafana.com
+            state: absent
+            unsafe_writes: true
+
+    - name: Record the state after the failing run
+      ansible.builtin.include_tasks: tasks/alloy-state.yml
+
+    - name: List the zypper package locks after the failing run
+      ansible.builtin.command: zypper --xmlout locks
+      register: base_alloy_locks_after
+      changed_when: false
+
+    # The lock file is rewritten (lifted and restored), so it is compared by content.
+    - name: Assert an unreachable repo leaves a running Alloy alone
+      ansible.builtin.assert:
+        that:
+          - base_alloy_failed_task == "Refresh Grafana's repository"
+          - "'ActiveState=active' in base_alloy_state.stdout_lines"
+          - >-
+            base_alloy_state.stdout_lines | reject('match', '/etc/zypp/locks ') | list
+            == base_alloy_state_before.splitlines() | reject('match', '/etc/zypp/locks ') | list
+          - base_alloy_locks_after.stdout is search('<name>alloy</name>')
+
+    - name: Preview the version change
+      ansible.builtin.include_tasks: tasks/alloy-check-run.yml
+      vars:
+        base_alloy_check_vars:
+          alloy_version: 1.22.0
+
+    # The repository is only refreshed by a real install, so --check can meet a version that
+    # the local metadata does not have yet.
+    - name: Preview a version that the local metadata does not have
+      ansible.builtin.include_tasks: tasks/alloy-check-run.yml
+      vars:
+        base_alloy_check_vars:
+          alloy_version: 99.0.0
+
+    - name: Read the process before the version change  # noqa: command-instead-of-module
+      ansible.builtin.command: systemctl show alloy.service -p MainPID --value
+      register: base_alloy_pid_before
+      changed_when: false
+
+    - name: Apply the other alloy_version and another listen address
+      ansible.builtin.include_role:
+        name: wahlberger.homelab.alloy
+      vars:
+        alloy_version: 1.22.0
+        alloy_ui_listen_address: 127.0.0.1:12346
+
+    # No flush_handlers here: a role that fails later in the play must not leave the old
+    # config running.
+    - name: Wait for the new listen address
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 12346
+        timeout: 30
+
+    - name: Read the process after the version change
+      ansible.builtin.shell: |
+        pid=$(systemctl show alloy.service -p MainPID --value)
+        echo "$pid"
+        readlink "/proc/$pid/exe"
+      register: base_alloy_pid_after
+      changed_when: false
+
+    # The kernel adds "(deleted)" to the path when the package replaced the binary.
+    - name: Assert a version change restarts the service with the new binary
+      ansible.builtin.assert:
+        that:
+          - base_alloy_pid_after.stdout_lines[0] != base_alloy_pid_before.stdout
+          - base_alloy_pid_after.stdout_lines[1] == '/usr/bin/alloy'
+
+    - name: Read the installed version  # noqa: command-instead-of-module
+      ansible.builtin.command: rpm -q --queryformat '%{VERSION}|%{VENDOR}' alloy
+      register: base_alloy_older
+      changed_when: false
+
+    - name: List the available versions
+      ansible.builtin.command: zypper --non-interactive search --details --match-exact alloy
+      register: base_alloy_available
+      changed_when: false
+
+    - name: Ask zypper what an update run would change
+      ansible.builtin.command: "zypper --non-interactive --xmlout {{ item }} --dry-run"
+      loop: [update, dist-upgrade]
+      register: base_alloy_updates
+      changed_when: false
+
+    - name: Assert an update run leaves the chosen version alone
+      ansible.builtin.assert:
+        that:
+          - base_alloy_older.stdout == '1.22.0|Grafana Labs'
+          - base_alloy_available.stdout is search('\| ' ~ base_alloy_defaults.alloy_version | regex_escape ~ '-')
+          - item.stdout is search('</stream>')
+          - item.stdout is not search('<solvable[^>]* name="alloy"')
+      loop: "{{ base_alloy_updates.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+# Last of all: add_host lasts for the rest of the run, and `hosts: all` would match it.
+- name: Add the container under a second name
+  hosts: all
+  gather_facts: false
+  tasks:
+    # The role validates or escapes every variable, so no input produces a broken config.
+    # The host name is the exception: a quote in it ends the `host` label's string.
+    - name: Add the container under a host name that breaks the config
+      ansible.builtin.add_host:
+        name: broken"name
+        groups: alloy_broken
+        ansible_host: "{{ inventory_hostname }}"
+        ansible_connection: community.docker.docker
+        ansible_python_interpreter: "{{ ansible_python_interpreter }}"
+        alloy_loki_url: "{{ alloy_loki_url }}"
+        alloy_loki_username: "{{ alloy_loki_username }}"
+        alloy_prometheus_url: "{{ alloy_prometheus_url }}"
+        alloy_prometheus_username: "{{ alloy_prometheus_username }}"
+        alloy_token: "{{ alloy_token }}"
+      changed_when: false
+
+- name: Verify an invalid config
+  hosts: alloy_broken
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Record the state before the invalid config
+      ansible.builtin.include_tasks: tasks/alloy-state.yml
+
+    - name: Remember the state before the invalid config
+      ansible.builtin.set_fact:
+        base_alloy_state_before: "{{ base_alloy_state.stdout }}"
+        base_alloy_failed_task: ""
+
+    - name: Deploy a config that fails validation
+      block:
+        - name: Apply the role
+          ansible.builtin.include_role:
+            name: wahlberger.homelab.alloy
+          vars:
+            alloy_version: 1.22.0
+      rescue:
+        - name: Remember the failure
+          ansible.builtin.set_fact:
+            base_alloy_failed_task: "{{ ansible_failed_task.name }}"
+            base_alloy_failure: "{{ ansible_failed_result.msg }}"
+
+    - name: Record the state after the invalid config
+      ansible.builtin.include_tasks: tasks/alloy-state.yml
+
+    - name: Assert an invalid config is rejected and not applied
+      ansible.builtin.assert:
+        that:
+          - base_alloy_failed_task == 'Write the Alloy config'
+          - base_alloy_failure is search('failed to validate')
+          - "'ActiveState=active' in base_alloy_state.stdout_lines"
+          - base_alloy_state.stdout == base_alloy_state_before

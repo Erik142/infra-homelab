@@ -1,0 +1,192 @@
+---
+# Asserts for what the alloy role collects: journal filters and labels, metrics, and the
+# config each toggle produces. Imported by verify.yml. The scenario's host_vars set
+# alloy_drop_units and `alloy_containers_enabled: true`, everything else is a default.
+- name: Verify what Alloy ships
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Choose a marker that no earlier run used
+      ansible.builtin.set_fact:
+        base_alloy_marker: "molecule-config-{{ lookup('ansible.builtin.password', '/dev/null', length=12, chars=['ascii_lowercase']) }}"
+
+    - name: Write one journal entry per case
+      ansible.builtin.script:
+        cmd: "files/alloy_entries.py {{ base_alloy_marker }}"
+        executable: /usr/bin/python3
+      changed_when: false
+
+    - name: Collect what arrived
+      ansible.builtin.include_tasks: tasks/alloy-pushed.yml
+      vars:
+        base_alloy_last: end
+
+    - name: Map each case to its labels
+      ansible.builtin.set_fact:
+        base_alloy_labels: "{{ base_alloy_pushed | items2dict(key_name='case', value_name='labels') }}"
+        base_alloy_common: { job: journal, host: "{{ inventory_hostname_short }}" }
+
+    - name: Assert the journal level and unit filters
+      ansible.builtin.assert:
+        that:
+          - "base_alloy_labels.info == base_alloy_common | combine({'unit': 'molecule-kept.service', 'level': 'info'})"
+          - "base_alloy_labels.user == base_alloy_common | combine({'unit': 'molecule-user.service', 'level': 'info'})"
+          - "['debug', 'dropped', 'dropped-user'] | intersect(base_alloy_labels.keys()) | length == 0"
+          - base_alloy_pushed | map(attribute='case') | unique | length == base_alloy_pushed | length
+
+    # Whole label sets are compared, so an extra label (a PID, container or request ID)
+    # fails as well.
+    - name: Assert no label value holds a per-run ID
+      ansible.builtin.assert:
+        that:
+          - base_alloy_labels.libpod == transient_unit
+          - base_alloy_labels.conmon == transient_unit
+          - base_alloy_labels.healthcheck == transient_unit
+          - base_alloy_labels.session == transient_unit
+          - base_alloy_labels['named-healthcheck'] == transient_unit
+          - base_alloy_labels.run == transient_unit
+          - "base_alloy_labels.job == base_alloy_common | combine({'unit': 'molecule-kept.service', 'level': 'info', 'container': 'transient'})"
+          - "base_alloy_labels.caddy == base_alloy_common | combine({'unit': 'caddy.service', 'level': 'info', 'container': 'caddy'})"
+      vars:
+        transient_unit: "{{ base_alloy_common | combine({'unit': 'transient', 'level': 'info'}) }}"
+
+    - name: Assert an entry without a priority is shipped
+      ansible.builtin.assert:
+        that:
+          - "base_alloy_labels['no-priority'] == base_alloy_common | combine({'unit': 'molecule-kept.service'})"
+          - "base_alloy_labels['invalid-priority'] == base_alloy_common | combine({'unit': 'molecule-kept.service'})"
+
+    # Up to one scrape interval (60 s) after the last restart; converge is usually long past.
+    - name: Wait for a scrape to arrive at the stand-in
+      ansible.builtin.command:
+        argv: [grep, --extended-regexp, '"__name__": "(node_scrape_collector_success|node_load1)"', /var/log/push-standin.jsonl]
+      register: base_alloy_samples
+      changed_when: false
+      failed_when: false
+      until: base_alloy_samples.stdout is search('node_load1') and base_alloy_samples.stdout is search('node_scrape_collector_success')
+      retries: 40
+      delay: 2
+
+    - name: Assert only the allowed collectors are enabled
+      ansible.builtin.assert:
+        that:
+          - samples | map(attribute='labels.collector', default='') | reject('equalto', '') | unique | sort == base_alloy_host_collectors
+          - samples | map(attribute='labels.instance') | unique | list == [inventory_hostname_short]
+          - samples | map(attribute='user') | unique | list == [alloy_prometheus_username]
+          - samples | map(attribute='password_sha256') | unique | list == [alloy_token | hash('sha256')]
+      vars:
+        samples: "{{ base_alloy_samples.stdout_lines | map('from_json') | list }}"
+
+    - name: Stop Alloy
+      ansible.builtin.systemd:
+        name: alloy.service
+        state: stopped
+
+    - name: Write ten entries and a debug entry while it is stopped
+      ansible.builtin.shell: |
+        systemd-cat --priority=info sh -c 'for n in $(seq 10); do echo "$0 stopped-$n"; done' "$MARKER"
+        systemd-cat --priority=debug echo "$MARKER debug-allowed"
+      environment:
+        MARKER: "{{ base_alloy_marker }}"
+      changed_when: false
+
+    - name: Allow the debug level
+      ansible.builtin.include_role:
+        name: wahlberger.homelab.alloy
+        tasks_from: config.yml
+      vars:
+        alloy_journal_min_level: debug
+
+    - name: Start Alloy with the new config
+      ansible.builtin.meta: flush_handlers
+
+    - name: Collect what arrived after the start
+      ansible.builtin.include_tasks: tasks/alloy-pushed.yml
+      vars:
+        base_alloy_last: debug-allowed
+
+    - name: Assert entries written while Alloy was stopped are caught up
+      ansible.builtin.assert:
+        that:
+          - cases | select('match', 'stopped-') | sort == range(1, 11) | map('regex_replace', '^', 'stopped-') | sort
+          - cases | length == cases | unique | length
+          - (base_alloy_pushed | selectattr('case', 'equalto', 'debug-allowed') | first).labels.level == 'debug'
+      vars:
+        cases: "{{ base_alloy_pushed | map(attribute='case') | list }}"
+
+- name: Verify the config each toggle produces
+  hosts: all
+  gather_facts: false
+  become: true
+  vars:
+    base_alloy_journal_blocks: [loki.relabel, loki.source.journal]
+    base_alloy_metrics_blocks: [discovery.relabel, prometheus.exporter.unix, prometheus.remote_write, prometheus.scrape]
+    base_alloy_syslog_blocks: [loki.process, loki.relabel, loki.source.syslog, loki.write]
+    base_alloy_all_blocks: "{{ base_alloy_journal_blocks + base_alloy_metrics_blocks + ['loki.write'] }}"
+  tasks:
+    - name: Read the role defaults
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../../roles/alloy/defaults/main.yml"
+        name: base_alloy_defaults
+
+    - name: Assert the default config has only the journal and metrics blocks
+      ansible.builtin.include_tasks: tasks/alloy-variant.yml
+      vars:
+        base_alloy_variant: { name: role defaults, container_label: false }
+
+    - name: Assert a disabled toggle removes its block
+      ansible.builtin.include_tasks: tasks/alloy-variant.yml
+      loop:
+        - { name: journal off, journal: false, container_label: false, blocks: "{{ base_alloy_metrics_blocks + ['loki.write'] }}" }
+        - { name: metrics off, metrics: false, container_label: false, blocks: "{{ base_alloy_journal_blocks + ['loki.write'] }}" }
+        - { name: syslog on, syslog: true, container_label: false, blocks: "{{ base_alloy_all_blocks + base_alloy_syslog_blocks }}" }
+      loop_control:
+        loop_var: base_alloy_variant
+
+    - name: Assert only the chosen collectors are configured
+      ansible.builtin.include_tasks: tasks/alloy-variant.yml
+      loop:
+        # Any existing directory stands in for the kernel module: a container has no ZFS.
+        - name: host with ZFS
+          zfs_module_path: /sys/module
+          container_label: false
+          collectors: "{{ base_alloy_host_collectors + ['zfs'] }}"
+        - name: systemd collector on
+          systemd_collector: true
+          container_label: false
+          collectors: "{{ base_alloy_host_collectors + ['systemd'] }}"
+      loop_control:
+        loop_var: base_alloy_variant
+
+    - name: Install a stand-in for Podman
+      ansible.builtin.copy:
+        dest: /usr/bin/podman
+        content: ""
+        mode: "0755"
+
+    - name: Assert the container label follows alloy_containers_enabled with Podman
+      ansible.builtin.include_tasks: tasks/alloy-variant.yml
+      loop:
+        - { name: containers auto with Podman, containers: auto, container_label: true }
+        - { name: containers false with Podman, containers: false, container_label: false }
+      loop_control:
+        loop_var: base_alloy_variant
+
+    - name: Remove the stand-in for Podman
+      ansible.builtin.file:
+        path: /usr/bin/podman
+        state: absent
+
+    - name: Assert the container label follows alloy_containers_enabled without Podman
+      ansible.builtin.include_tasks: tasks/alloy-variant.yml
+      loop:
+        - { name: containers auto without Podman, containers: auto, container_label: false }
+        - { name: containers true without Podman, containers: true, container_label: true }
+      loop_control:
+        loop_var: base_alloy_variant
+
+    - name: Restore the config of the scenario
+      ansible.builtin.include_role:
+        name: wahlberger.homelab.alloy
+        tasks_from: config.yml

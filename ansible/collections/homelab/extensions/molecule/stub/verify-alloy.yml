@@ -1,0 +1,47 @@
+---
+# Asserts for Alloy on a host that ships its journal and metrics and nothing else (ops, ci,
+# edge), from the host's real inventory values. Imported by their verify.yml. base covers the
+# role itself.
+- name: Verify Alloy on a host without syslog receiver and published UI
+  hosts: all
+  gather_facts: false
+  become: true
+  tags: [molecule-verify]
+  tasks:
+    - name: Check the Hush hooks of Alloy
+      ansible.builtin.import_tasks: tasks/alloy-hooks.yml
+
+    - name: Choose a marker that no earlier run used
+      ansible.builtin.set_fact:
+        base_alloy_marker: "molecule-host-{{ lookup('ansible.builtin.password', '/dev/null', length=12, chars=['ascii_lowercase']) }}"
+
+    - name: Write one journal entry
+      ansible.builtin.command:
+        cmd: systemd-cat --priority=info
+        stdin: "{{ base_alloy_marker }} arrival"
+      changed_when: false
+
+    - name: Wait until it arrives at the stand-in
+      ansible.builtin.include_tasks: ../base/tasks/alloy-pushed.yml
+      vars:
+        base_alloy_last: arrival
+
+    - name: Assert the journal of this host is shipped
+      ansible.builtin.assert:
+        that:
+          - base_alloy_pushed | length == 1
+          - base_alloy_pushed[0].labels.job == 'journal'
+          - base_alloy_pushed[0].labels.host == inventory_hostname_short
+
+    - name: List the listening TCP and UDP sockets
+      ansible.builtin.command: ss --no-header --listening --tcp --udp --numeric --processes
+      register: alloy_host_sockets
+      changed_when: false
+
+    - name: Assert Alloy listens on loopback only and receives no syslog
+      ansible.builtin.assert:
+        that:
+          - alloy_sockets | map('split') | map(attribute=4) | list == ['127.0.0.1:12345']
+          - alloy_host_sockets.stdout is not search(':1514\s')
+      vars:
+        alloy_sockets: "{{ alloy_host_sockets.stdout_lines | select('search', '\"alloy\"') | list }}"

@@ -8,6 +8,7 @@
   hosts: ci
   gather_facts: false
   become: true
+  tags: [molecule-verify]
   vars:
     ci_runner_quadlet: /var/lib/forgejo-runner/.config/containers/systemd/forgejo-runner.container
     ci_runner_config: /var/lib/forgejo-runner/config/config.yaml
@@ -48,3 +49,6 @@
           - "'labels:' in (ci_config.content | b64decode)"
           - "'forgejo-runner:100000:65536' in (ci_subuid.content | b64decode)"
         quiet: true
+
+- name: Verify Alloy on ci
+  ansible.builtin.import_playbook: ../stub/verify-alloy.yml

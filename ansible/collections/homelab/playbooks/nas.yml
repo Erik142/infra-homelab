@@ -8,12 +8,14 @@
   become: true
   gather_facts: true
   pre_tasks:
-    # Hush maintenance window for this apply (roles/hush_maintenance). Tagged always
-    # so that a --tags run opens it too.
+    # Hush maintenance window for this apply (roles/hush_maintenance). Tagged always, on
+    # the include and on its tasks (apply), so that a --tags run opens and closes it.
     - name: Open the hush maintenance window
       ansible.builtin.include_role:
         name: wahlberger.homelab.hush_maintenance
         tasks_from: open
+        apply:
+          tags: [always]
       tags: [always]
   roles:
     - role: wahlberger.homelab.common
@@ -72,6 +74,11 @@
     # rootful API socket to already exist to grant this agent access to it.
     - role: wahlberger.homelab.beszel_agent
       tags: [beszel_agent]
+    # Ships the journal, host metrics and the router's syslog to Grafana Cloud. After
+    # notify_failure (OnFailure= hook) and podman (its presence adds the container label).
+    - role: wahlberger.homelab.alloy
+      tags: [alloy]
+      when: alloy_enabled | bool
     # Ensure this host's public DNS records exist before Caddy needs them.
     - role: wahlberger.homelab.cloudflare_dns
       tags: [cloudflare_dns]
@@ -148,4 +155,6 @@
       ansible.builtin.include_role:
         name: wahlberger.homelab.hush_maintenance
         tasks_from: close
+        apply:
+          tags: [always]
       tags: [always]

@@ -5,6 +5,7 @@
   hosts: ops
   gather_facts: false
   become: true
+  tags: [molecule-verify]
   tasks:
     - name: Dump the effective sshd configuration
       ansible.builtin.command: sshd -T
@@ -42,3 +43,6 @@
       ansible.builtin.assert:
         that: ops_files.results | map(attribute='stat.exists') | select('equalto', false) | list | length == 0
         quiet: true
+
+- name: Verify Alloy on ops
+  ansible.builtin.import_playbook: ../stub/verify-alloy.yml

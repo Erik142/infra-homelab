@@ -6,6 +6,7 @@
 notify_failure_state_units: >-
   {{ notify_failure_state_units_base + (['step-ca.service'] if step_ca_enabled | default(false) | bool else []) }}
 notify_failure_state_units_base:
+  - alloy.service
   - beszel-agent.service
   - caddy.service
   - forgejo.service

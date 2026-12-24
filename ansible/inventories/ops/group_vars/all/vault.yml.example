@@ -65,3 +65,11 @@ vault_hush_remediation_secret: ""
 # Semaphore provisioner password, from the offline key ceremony
 # (vault-ops/semaphore_provisioner.password; also in 1Password). Never in nas' Vault.
 vault_semaphore_ssh_cert_provisioner_password: ""
+
+# Grafana Cloud stack for the alloy role: push URLs, instance IDs and an access policy token
+# with the scopes logs:write and metrics:write. See roles/alloy/README.md.
+vault_alloy_loki_url: ""
+vault_alloy_loki_username: ""
+vault_alloy_prometheus_url: ""
+vault_alloy_prometheus_username: ""
+vault_alloy_token: ""

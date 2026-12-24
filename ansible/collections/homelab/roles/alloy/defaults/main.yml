@@ -1,0 +1,45 @@
+---
+# Default variables for the `alloy` role.
+
+# Whether the host's playbook applies this role.
+alloy_enabled: false
+
+# Exact RPM version, the same for all hosts. Must exist in https://rpm.grafana.com
+# (a GitHub release can appear there days later).
+alloy_version: "1.22.1"
+
+# What is shipped.
+alloy_journal_enabled: true
+alloy_metrics_enabled: true
+# Receive the router's syslog on port 1514, TCP and UDP, on all addresses. The sender is
+# not authenticated: open the port in the firewall for the router's network only.
+alloy_syslog_enabled: false
+# The router's host name as it appears in its messages (RouterOS: /system identity).
+# Messages with any other host name get the label hostname="other".
+alloy_syslog_hostname: MikroTik
+# auto: adds the `container` label when Podman is installed. true: always. false: never.
+# Container output is shipped in every case, because it is in the journal.
+alloy_containers_enabled: auto
+
+# Least severe journal level shipped: emerg, alert, crit, error, warning, notice, info
+# or debug.
+alloy_journal_min_level: info
+# Exact unit names (system or user units) whose entries are not shipped, e.g. foo.service.
+alloy_drop_units: []
+
+# Adds unit states to the metrics, at about 5 series per unit.
+alloy_systemd_collector_enabled: false
+# The zfs collector is enabled when this path exists on the host. A variable only for the
+# tests, which have no ZFS; do not set it for a host.
+alloy_zfs_module_path: /sys/module/zfs
+
+# The UI has no login: keep it on loopback unless a reverse proxy publishes it.
+alloy_ui_listen_address: 127.0.0.1:12345
+
+# REQUIRED: Grafana Cloud push endpoints, instance IDs and the access policy token
+# (scopes logs:write and metrics:write), from Ansible Vault. See README.md.
+alloy_loki_url: ""
+alloy_loki_username: ""
+alloy_prometheus_url: ""
+alloy_prometheus_username: ""
+alloy_token: ""

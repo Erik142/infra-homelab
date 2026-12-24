@@ -15,3 +15,11 @@ vault_cloudflare_dns_api_token: ""
 vault_hush_source_hooks_netcup: ""
 # Hush maintenance token (Ansible client, roles/hush_maintenance). Issued by Hush.
 vault_hush_maintenance_ansible: ""
+
+# Grafana Cloud stack for the alloy role: push URLs, instance IDs and an access policy token
+# with the scopes logs:write and metrics:write. See roles/alloy/README.md.
+vault_alloy_loki_url: ""
+vault_alloy_loki_username: ""
+vault_alloy_prometheus_url: ""
+vault_alloy_prometheus_username: ""
+vault_alloy_token: ""

@@ -523,3 +523,12 @@
           - base_issue_triggers.stdout is search('OnUnitActiveUSec=15min ;')
           - base_issue_service.OnFailure == 'notify-failure-immediate@semaphore-ssh-cert.service.service'
         fail_msg: "{{ base_modes }} {{ base_owners }} {{ base_issue_triggers.stdout_lines }} {{ base_issue_service.OnFailure | default('') }}"
+
+- name: Verify what the alloy role collects
+  ansible.builtin.import_playbook: verify-alloy-config.yml
+
+- name: Verify how the alloy role handles failures and hostile input
+  ansible.builtin.import_playbook: verify-alloy-failures.yml
+
+- name: Verify the alloy install, secrets and version lock
+  ansible.builtin.import_playbook: verify-alloy.yml
