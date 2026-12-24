@@ -8,12 +8,14 @@
   become: true
   gather_facts: true
   pre_tasks:
-    # Hush maintenance window for this apply (roles/hush_maintenance). Tagged always
-    # so that a --tags run opens it too.
+    # Hush maintenance window for this apply (roles/hush_maintenance). Tagged always, on
+    # the include and on its tasks (apply), so that a --tags run opens and closes it.
     - name: Open the hush maintenance window
       ansible.builtin.include_role:
         name: wahlberger.homelab.hush_maintenance
         tasks_from: open
+        apply:
+          tags: [always]
       tags: [always]
   roles:
     - role: wahlberger.homelab.common
@@ -142,4 +144,6 @@
       ansible.builtin.include_role:
         name: wahlberger.homelab.hush_maintenance
         tasks_from: close
+        apply:
+          tags: [always]
       tags: [always]
