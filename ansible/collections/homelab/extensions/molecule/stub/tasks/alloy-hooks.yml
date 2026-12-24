@@ -1,0 +1,26 @@
+---
+# Asserts that Alloy runs and that Hush hears about its failure, recovery and state. Imported
+# by the verify step of every host playbook scenario.
+- name: Read what systemd loaded for Alloy  # noqa: command-instead-of-module
+  ansible.builtin.command: systemctl show alloy.service -p ActiveState -p DropInPaths -p OnFailure
+  register: alloy_hooks_unit
+  changed_when: false
+
+- name: Assert alloy.service has its Hush drop-in and failure hook
+  ansible.builtin.assert:
+    that:
+      - "'ActiveState=active' in alloy_hooks_unit.stdout_lines"
+      - "'OnFailure=notify-failure@alloy.service.service' in alloy_hooks_unit.stdout_lines"
+      - alloy_hooks_unit.stdout is search('DropInPaths=.*/etc/systemd/system/alloy\.service\.d/hush\.conf')
+
+- name: Read the units whose state is reported to Hush
+  ansible.builtin.command: grep '^HUSH_STATE_UNITS=' /etc/hush/hook.env
+  register: alloy_hooks_state
+  changed_when: false
+
+- name: Assert the state of Alloy is reported to Hush
+  ansible.builtin.assert:
+    that:
+      - "'alloy.service' in alloy_hooks_state.stdout | regex_replace('^HUSH_STATE_UNITS=', '') | split"
+      # hush-unit-state posts nothing at all above 31 units.
+      - alloy_hooks_state.stdout | split | length <= 31

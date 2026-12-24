@@ -1,0 +1,36 @@
+---
+# Installs and starts the Grafana Cloud push stand-in (push_standin.py). Imported by the
+# prepare playbook of every scenario that runs Alloy.
+- name: Install the Grafana Cloud push stand-in
+  ansible.builtin.copy:
+    src: ../push_standin.py
+    dest: /usr/local/bin/push-standin.py
+    mode: "0755"
+
+- name: Describe the push stand-in as a unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/push-standin.service
+    content: |
+      [Unit]
+      Description=Grafana Cloud push stand-in for molecule
+
+      [Service]
+      ExecStart=/usr/bin/python3 /usr/local/bin/push-standin.py
+      Restart=always
+
+      [Install]
+      WantedBy=multi-user.target
+    mode: "0644"
+
+- name: Start the push stand-in
+  ansible.builtin.systemd:
+    name: push-standin
+    state: started
+    enabled: true
+    daemon_reload: true
+
+- name: Wait until the push stand-in answers
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: 3199
+    timeout: 30

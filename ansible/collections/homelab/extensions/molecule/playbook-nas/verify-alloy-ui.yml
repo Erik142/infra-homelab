@@ -1,0 +1,134 @@
+---
+# Requests against the real Caddy site and the Homepage tile of Alloy on the nas. Imported by
+# verify.yml. The nas runs a custom Caddy image; here the packaged Caddy serves the site body
+# over plain HTTP, because the image's Cloudflare module and a certificate are not available.
+- name: Verify how the nas publishes the Alloy UI
+  hosts: nas
+  gather_facts: false
+  become: true
+  tags: [molecule-verify]
+  vars:
+    nas_roles: "{{ playbook_dir }}/../../../roles"
+  tasks:
+    # A fact, because the template task below overrides caddy_sites.
+    - name: Take the Alloy site from the nas inventory
+      ansible.builtin.set_fact:
+        nas_alloy_sites: "{{ caddy_sites | selectattr('host', 'equalto', 'alloy.de.int.wahlberger.dev') | list }}"
+
+    - name: Install Caddy
+      community.general.zypper:
+        name: caddy
+        state: present
+
+    # /etc/hosts is a Docker bind mount: it can only be written in place.
+    - name: Resolve the name Podman gives the host
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        line: 127.0.0.1 host.containers.internal
+        unsafe_writes: true
+
+    - name: Render the site with the caddy role's template
+      ansible.builtin.template:
+        src: "{{ nas_roles }}/caddy/templates/Caddyfile.j2"
+        dest: /run/molecule-Caddyfile
+        mode: "0644"
+      vars:
+        caddy_acme_challenge: http
+        caddy_allowed_sources: []
+        caddy_bind_address: ""
+        caddy_no_http_redirect: false
+        caddy_sites: "{{ [nas_alloy_sites | first | combine({'host': 'http://alloy.de.int.wahlberger.dev:8080'})] }}"
+
+    # The unit name caddy.service belongs to a stand-in (prepare.yml).
+    - name: Start Caddy with the site
+      ansible.builtin.command: systemd-run --unit=molecule-caddy caddy run --adapter caddyfile --config /run/molecule-Caddyfile
+      changed_when: true
+
+    - name: Wait for Caddy
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 8080
+        timeout: 30
+
+    - name: Request the UI and the unpublished endpoints through Caddy
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:8080{{ item.path }}"
+        method: "{{ item.method }}"
+        headers:
+          Host: alloy.de.int.wahlberger.dev
+        status_code: [200, 404]
+        return_content: true
+      loop:
+        - { method: GET, path: / }
+        # Homepage's siteMonitor.
+        - { method: HEAD, path: / }
+        - { method: GET, path: /-/ready }
+        - { method: GET, path: /api/v0/web/components }
+        - { method: GET, path: /-/reload }
+        - { method: POST, path: /-/reload }
+        # Other spellings that Alloy takes for the same endpoint.
+        - { method: POST, path: /-//reload }
+        - { method: POST, path: /%2D/reload }
+        - { method: GET, path: /-/support }
+        - { method: GET, path: /debug }
+        - { method: GET, path: /debug/pprof/ }
+        - { method: GET, path: /metrics }
+        - { method: GET, path: /metrics/ }
+        - { method: GET, path: /api/v0/component/prometheus.exporter.unix.default/metrics }
+      register: nas_ui
+
+    - name: Request the scripts and styles of the UI through Caddy
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:8080/{{ item | regex_replace('^\\.?/', '') }}"
+        headers:
+          Host: alloy.de.int.wahlberger.dev
+        return_content: true
+      loop: "{{ nas_ui.results[0].content | regex_findall('(?:src|href)=\"([^\"]+\\.(?:js|css))\"') }}"
+      register: nas_ui_assets
+
+    - name: Request a profile from Alloy directly
+      ansible.builtin.uri:
+        url: http://127.0.0.1:12345/debug/pprof/goroutine?debug=1
+        status_code: [200, 404]
+        return_content: true
+      register: nas_profile
+
+    - name: Reload Alloy directly
+      ansible.builtin.uri:
+        url: http://127.0.0.1:12345/-/reload
+        method: POST
+
+    - name: Stop Caddy
+      ansible.builtin.systemd:
+        name: molecule-caddy.service
+        state: stopped
+
+    - name: Assert the UI listener and Caddy site
+      ansible.builtin.assert:
+        that:
+          - nas_alloy_sites | length == 1
+          - nas_alloy_sites[0].upstream == 'host.containers.internal:12345'
+          - nas_ui.results | map(attribute='status') | list == [200] * 4 + [404] * 10
+          # An unknown path answers 200 with the UI's page, so the content is compared.
+          - nas_ui.results[3].content | from_json | length > 0
+          - nas_ui_assets.results | length >= 2
+          - nas_ui_assets.results | selectattr('content', 'search', '(?i)<!doctype html') | length == 0
+          - nas_profile.content is not search('goroutine profile')
+          - nas_ui.results[0].content is search('(?i)<title>.*alloy')
+
+    - name: Read the Homepage defaults
+      ansible.builtin.include_vars:
+        file: "{{ nas_roles }}/homepage/defaults/main.yml"
+
+    - name: Assert Homepage links to Alloy only where it is enabled
+      ansible.builtin.assert:
+        that:
+          - tiles | length == 1
+          - tiles[0].Alloy.href == 'https://alloy.de.int.wahlberger.dev'
+          - tiles[0].Alloy.description == 'Logs & metrics → Grafana Cloud'
+          - tiles[0].Alloy.icon == 'alloy.svg'
+          - "'Alloy' not in lookup('ansible.builtin.template', services, template_vars={'alloy_enabled': false})"
+      vars:
+        services: "{{ nas_roles }}/homepage/templates/services.yaml.j2"
+        groups_rendered: "{{ lookup('ansible.builtin.template', services) | from_yaml | combine }}"
+        tiles: "{{ groups_rendered['NAS (nas.de.int.wahlberger.dev)'] | selectattr('Alloy', 'defined') | list }}"

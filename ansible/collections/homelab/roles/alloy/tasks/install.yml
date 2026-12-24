@@ -1,0 +1,101 @@
+---
+# The key ships with the role instead of being downloaded, so it is reviewed in git.
+- name: Copy Grafana's signing key
+  ansible.builtin.copy:
+    src: grafana-signing-key.asc
+    dest: /etc/zypp/grafana-signing-key.asc
+    owner: root
+    group: root
+    mode: "0644"
+  register: alloy_signing_key
+
+- name: Trust Grafana's signing key
+  ansible.builtin.rpm_key:
+    key: /etc/zypp/grafana-signing-key.asc
+    fingerprint: B53AE77BADB630A683046005963FA27710458545
+    state: present
+  # --check on a fresh host: the key file above was only simulated.
+  when: not (ansible_check_mode and alloy_signing_key is changed)
+
+# Only a version change below refreshes this repository. With autorefresh, every other zypper
+# run on the host would contact it, also while it is unreachable. The priority is worse than
+# the default (99), so it never wins over openSUSE for a package that both have.
+- name: Add Grafana's RPM repository
+  community.general.zypper_repository:
+    name: grafana
+    repo: https://rpm.grafana.com
+    disable_gpg_check: false
+    auto_import_keys: false
+    autorefresh: false
+    priority: 150
+    state: present
+
+# Set in the repo file, so the checks do not depend on the defaults in zypp.conf.
+- name: Require valid signatures on the packages and the repository metadata
+  community.general.ini_file:
+    path: /etc/zypp/repos.d/grafana.repo
+    section: grafana
+    option: "{{ item }}"
+    value: "1"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [gpgcheck, repo_gpgcheck]
+
+# The vendor is part of the check: openSUSE ships its own alloy package. No module
+# returns it (package_facts has no vendor field).
+- name: Read the installed Alloy version and vendor  # noqa: command-instead-of-module
+  ansible.builtin.command: rpm -q --queryformat '%{VERSION}|%{VENDOR}' alloy
+  register: alloy_installed
+  changed_when: false
+  failed_when: alloy_installed.rc not in [0, 1]
+  check_mode: false
+
+- name: List the zypper package locks
+  ansible.builtin.command: zypper --xmlout locks
+  register: alloy_locks
+  changed_when: false
+  check_mode: false
+
+# The lock keeps `zypper up` and the weekly `zypper dup` from moving Alloy off
+# alloy_version. zypper also refuses to install a locked package, so a deliberate
+# version change lifts the lock and always puts it back.
+- name: Install and lock the pinned Alloy version
+  vars:
+    alloy_is_locked: "{{ alloy_locks.stdout is search('<name>alloy</name>') }}"
+  block:
+    - name: Lift the version lock for a version change
+      ansible.builtin.command: zypper --non-interactive removelock alloy
+      register: alloy_lock_lifted
+      changed_when: true
+      when:
+        - alloy_is_locked
+        - alloy_installed.stdout != alloy_version ~ '|Grafana Labs'
+
+    # Not update_cache: the module would pass `--from grafana` on to `zypper refresh`, which
+    # does not know it.
+    - name: Refresh Grafana's repository
+      ansible.builtin.command: zypper --non-interactive refresh grafana
+      changed_when: true
+      when: alloy_installed.stdout != alloy_version ~ '|Grafana Labs'
+
+    - name: Install the pinned Alloy version
+      community.general.zypper:
+        name: "alloy={{ alloy_version }}"
+        extra_args: --from grafana
+        state: present
+      when: alloy_installed.stdout != alloy_version ~ '|Grafana Labs'
+      register: alloy_install
+      # --check only: the repository or the lifted lock was just simulated above, and the
+      # refresh is skipped, so a new version can be unknown. Only those three misses are
+      # tolerated; a real run still fails.
+      failed_when:
+        - alloy_install is failed
+        - >-
+          not (ansible_check_mode and (alloy_install.stdout | default(''))
+          is search("Repository &apos;grafana&apos; not found|remove lock to allow|No provider of"))
+  always:
+    - name: Lock Alloy at the installed version
+      ansible.builtin.command: zypper --non-interactive addlock alloy
+      changed_when: true
+      when: not alloy_is_locked or alloy_lock_lifted is changed

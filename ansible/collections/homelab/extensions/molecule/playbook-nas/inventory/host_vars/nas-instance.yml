@@ -6,9 +6,13 @@ ansible_python_interpreter: /usr/bin/python3
 # as the container user.
 ansible_user: root
 ssh_authorized_keys_user: root
-# The Hush API stand-in (files/hush_mock.py, started in prepare.yml), not the real host.
+# The Hush API stand-in (stub/hush_mock.py, started in prepare.yml), not the real host.
 hush_maintenance_base_url: "http://127.0.0.1:8099"
 # The event hook (hush-post, run by ExecStartPost of every hush_recovery drop-in) posts to
 # this URL. Pointed at the stand-in: the real host is unreachable from hosted runners, and
 # each failed post stalls the unit's start for about 36 seconds (curl timeout and retries).
 notify_failure_hush_url: "http://127.0.0.1:8099"
+# The push endpoints are the stand-in (stub/push_standin.py), never Grafana Cloud.
+alloy_loki_url: http://127.0.0.1:3199/loki/api/v1/push
+alloy_prometheus_url: http://127.0.0.1:3199/api/prom/push
+alloy_token: molecule-fake-alloy-token

@@ -9,3 +9,9 @@ ssh_authorized_keys_user: root
 # Renders the runner's config and Quadlet only. The rootless Podman it runs under and
 # the ZeroTier route it needs are not in a container.
 forgejo_runner_skip_runtime: true
+# The Hush API stand-in (stub/hush_mock.py), not the real host.
+notify_failure_hush_url: "http://127.0.0.1:8099"
+# The push endpoints are the stand-in (stub/push_standin.py), never Grafana Cloud.
+alloy_loki_url: http://127.0.0.1:3199/loki/api/v1/push
+alloy_prometheus_url: http://127.0.0.1:3199/api/prom/push
+alloy_token: molecule-fake-alloy-token

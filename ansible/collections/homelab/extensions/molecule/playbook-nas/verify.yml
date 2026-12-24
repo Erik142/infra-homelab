@@ -6,6 +6,7 @@
   hosts: nas
   gather_facts: false
   become: true
+  tags: [molecule-verify]
   tasks:
     - name: Dump the effective sshd configuration
       ansible.builtin.command: sshd -T
@@ -55,26 +56,6 @@
         that: not nas_dup.stat.exists
         quiet: true
 
-    - name: Read the Hush API stand-in log
-      ansible.builtin.slurp:
-        src: /var/log/hush-mock.log
-      register: nas_hush_log
-
-    - name: Parse the maintenance window calls
-      ansible.builtin.set_fact:
-        nas_hush_posts: "{{ (nas_hush_log.content | b64decode).splitlines() | select('match', '^POST /maintenance/windows ') | list }}"
-        nas_hush_deletes: "{{ (nas_hush_log.content | b64decode).splitlines() | select('match', '^DELETE /maintenance/windows/') | list }}"
-
-    - name: Assert a window was opened and closed with the same id
-      ansible.builtin.assert:
-        that:
-          - nas_hush_posts | length >= 1
-          - nas_hush_deletes | length >= 1
-          - nas_hush_posts[0] is search('ansible-nas-')
-          - nas_hush_deletes[-1] is search(nas_hush_posts[0] | regex_search('ansible-nas-[0-9A-Za-z-]+'))
-        fail_msg: "hush maintenance window was not opened and closed for this apply"
-        quiet: true
-
     - name: Read the list of units that receive a Hush drop-in
       ansible.builtin.include_vars:
         file: "{{ lookup('env', 'MOLECULE_PROJECT_DIRECTORY') }}/molecule/.generated/nas/group_vars/all/hush_recovery.yml"
@@ -92,3 +73,40 @@
           hush_recovery did not write a drop-in for:
           {{ nas_hush_dropins.results | selectattr('stat.exists', 'equalto', false) | map(attribute='item') | list }}
         quiet: true
+
+# Own play, tagged always: the scenario's --tags applies to verify too and skips
+# untagged plays.
+- name: Verify the nas hush maintenance window of a --tags run
+  hosts: nas
+  gather_facts: false
+  become: true
+  tags: [always]
+  tasks:
+    - name: Read the Hush API stand-in log
+      ansible.builtin.slurp:
+        src: /var/log/hush-mock.log
+      register: nas_hush_log
+
+    # The log holds one open and close per apply (converge, then idempotence).
+    - name: Parse the maintenance window ids
+      ansible.builtin.set_fact:
+        nas_hush_opened: >-
+          {{ (nas_hush_log.content | b64decode).splitlines() | select('match', '^POST /maintenance/windows ')
+          | map('regex_search', 'ansible-nas-[0-9A-Za-z-]+') | list }}
+        nas_hush_closed: >-
+          {{ (nas_hush_log.content | b64decode).splitlines() | select('match', '^DELETE /maintenance/windows/')
+          | map('regex_search', 'ansible-nas-[0-9A-Za-z-]+') | list }}
+
+    - name: Assert every apply opened a window and closed the same one
+      ansible.builtin.assert:
+        that:
+          - nas_hush_opened | length >= 1
+          - nas_hush_opened == nas_hush_closed
+        fail_msg: "hush maintenance windows opened {{ nas_hush_opened }}, closed {{ nas_hush_closed }}"
+        quiet: true
+
+- name: Verify what Alloy does on the nas
+  ansible.builtin.import_playbook: verify-alloy.yml
+
+- name: Verify the published Alloy UI
+  ansible.builtin.import_playbook: verify-alloy-ui.yml

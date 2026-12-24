@@ -1,0 +1,40 @@
+---
+# Renders the config for one set of inputs (base_alloy_variant) and compares it with what
+# the variant expects. Only the config tasks run, so the service is not restarted here.
+- name: "Render the config: {{ base_alloy_variant.name }}"
+  ansible.builtin.include_role:
+    name: wahlberger.homelab.alloy
+    tasks_from: config.yml
+  vars:
+    alloy_journal_enabled: "{{ base_alloy_variant.journal | default(base_alloy_defaults.alloy_journal_enabled) }}"
+    alloy_metrics_enabled: "{{ base_alloy_variant.metrics | default(base_alloy_defaults.alloy_metrics_enabled) }}"
+    alloy_syslog_enabled: "{{ base_alloy_variant.syslog | default(base_alloy_defaults.alloy_syslog_enabled) }}"
+    alloy_containers_enabled: "{{ base_alloy_variant.containers | default(base_alloy_defaults.alloy_containers_enabled) }}"
+    alloy_journal_min_level: "{{ base_alloy_defaults.alloy_journal_min_level }}"
+    alloy_drop_units: "{{ base_alloy_defaults.alloy_drop_units }}"
+    alloy_systemd_collector_enabled: "{{ base_alloy_variant.systemd_collector | default(base_alloy_defaults.alloy_systemd_collector_enabled) }}"
+    alloy_zfs_module_path: "{{ base_alloy_variant.zfs_module_path | default(base_alloy_defaults.alloy_zfs_module_path) }}"
+
+- name: Validate the config and its format
+  ansible.builtin.command: "alloy {{ item }} /etc/alloy/config.alloy"
+  loop: [validate, fmt --test]
+  changed_when: false
+
+- name: Read the config
+  ansible.builtin.slurp:
+    src: /etc/alloy/config.alloy
+  register: base_alloy_config
+
+- name: "Assert the config matches the variant: {{ base_alloy_variant.name }}"
+  ansible.builtin.assert:
+    that:
+      - config | regex_findall('(?m)^([a-z_.]+) "') | sort == base_alloy_variant.blocks | default(base_alloy_all_blocks) | sort
+      - (config is search('target_label\s+= "container"')) == base_alloy_variant.container_label
+      - config is not search('(docker|podman)\.sock')
+      - >-
+        config | regex_findall('set_collectors = (\[.*\])') | map('from_json') | list
+        == ([base_alloy_variant.collectors | default(base_alloy_host_collectors)] if base_alloy_variant.metrics | default(true) else [])
+      - config | regex_findall('scrape_interval\s+= "(.*)"') == (['60s'] if base_alloy_variant.metrics | default(true) else [])
+    quiet: true
+  vars:
+    config: "{{ base_alloy_config.content | b64decode }}"

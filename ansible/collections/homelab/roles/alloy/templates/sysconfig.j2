@@ -1,0 +1,5 @@
+# Written by the alloy role. Read by the packaged alloy.service and by the RPM's
+# post-install script, which sources it as a shell script.
+CONFIG_FILE="/etc/alloy/config.alloy"
+CUSTOM_ARGS="--server.http.listen-addr={{ alloy_ui_listen_address }} --server.http.disable-support-bundle --server.http.enable-pprof=false --disable-reporting"
+RESTART_ON_UPGRADE=true

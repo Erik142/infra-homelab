@@ -1,0 +1,14 @@
+---
+# Stand-ins for Alloy and hush_recovery on ops, ci and edge. Imported by their prepare.yml.
+- name: Prepare the stand-ins for Alloy and Hush
+  hosts: all
+  become: true
+  gather_facts: false
+  # Not `always`: these scenarios skip that tag, to leave out the Hush maintenance window.
+  tags: [molecule-prepare]
+  tasks:
+    - name: Start the Hush stand-ins
+      ansible.builtin.import_tasks: tasks/hush-standins.yml
+
+    - name: Start the Grafana Cloud push stand-in
+      ansible.builtin.import_tasks: tasks/push-standin.yml

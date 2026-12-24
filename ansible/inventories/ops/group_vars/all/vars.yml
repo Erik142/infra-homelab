@@ -85,6 +85,7 @@ disk_space_threshold_percent: 85
 # --- Failure notifications -------------------------------------------------
 # Units hush-unit-state reports every 5 minutes. The role default is the NAS list.
 notify_failure_state_units:
+  - alloy.service
   - beszel-agent.service
   - caddy.service
   - hush.service
@@ -106,6 +107,15 @@ firewall_cloud_zt_ip: "{{ cloud_zt_ip }}"
 # --- Monitoring ----------------------------------------------------------------
 beszel_agent_port: 45876
 beszel_agent_hub_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKz/U0NWhnhm19QvVrNu6sVuXiEPVdoPCrGMC8MzTNdH"
+
+# --- Alloy (logs and metrics to Grafana Cloud) ----------------------------------
+# Role defaults otherwise: no syslog receiver, and the UI on 127.0.0.1 only.
+alloy_enabled: true
+alloy_loki_url: "{{ vault_alloy_loki_url | default('') }}"
+alloy_loki_username: "{{ vault_alloy_loki_username | default('') }}"
+alloy_prometheus_url: "{{ vault_alloy_prometheus_url | default('') }}"
+alloy_prometheus_username: "{{ vault_alloy_prometheus_username | default('') }}"
+alloy_token: "{{ vault_alloy_token | default('') }}"
 
 # --- DNS (cloudflare_dns role) -------------------------------------------------
 # `cloudflare_dns_ip` keeps the role default (the VM's public IPv4, SH-A-19).

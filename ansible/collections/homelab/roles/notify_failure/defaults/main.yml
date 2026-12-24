@@ -32,6 +32,7 @@ notify_failure_crash_window_seconds: 600
 
 # Units reported to hush by hush-unit-state every 5 minutes (HUSH_STATE_UNITS).
 notify_failure_state_units:
+  - alloy.service
   - beszel-agent.service
   - caddy.service
   - forgejo.service

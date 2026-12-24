@@ -1,0 +1,94 @@
+---
+# Asserts for Alloy on the nas, from its real inventory values. Imported by verify.yml.
+# base covers the role itself. This covers what only the nas has: the syslog receiver, the
+# published UI, the Hush hooks, the firewall rules and the Homepage tile.
+- name: Verify Alloy on the nas
+  hosts: nas
+  gather_facts: false
+  become: true
+  tags: [molecule-verify]
+  vars:
+    nas_roles: "{{ playbook_dir }}/../../../roles"
+  tasks:
+    - name: Read the role defaults
+      ansible.builtin.include_vars:
+        file: "{{ nas_roles }}/{{ item }}/defaults/main.yml"
+        name: "nas_{{ item | split('_') | first }}_defaults"
+      loop: [alloy, restic_server]
+
+    - name: Check the Hush hooks of Alloy
+      ansible.builtin.import_tasks: ../stub/tasks/alloy-hooks.yml
+
+    - name: Choose a marker that no earlier run used
+      ansible.builtin.set_fact:
+        base_alloy_marker: "molecule-nas-{{ lookup('ansible.builtin.password', '/dev/null', length=12, chars=['ascii_lowercase']) }}"
+
+    - name: Wait for the syslog receiver
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 1514
+        timeout: 30
+
+    - name: Send one RFC 3164 message per protocol
+      ansible.builtin.shell: |
+        printf '<28>Dec 23 12:00:00 %s %s tcp\n' "$ROUTER" "$MARKER" > /dev/tcp/127.0.0.1/1514
+        printf '<28>Dec 23 12:00:00 %s %s udp' "$ROUTER" "$MARKER" > /dev/udp/127.0.0.1/1514
+      args:
+        executable: /bin/bash
+      environment:
+        MARKER: "{{ base_alloy_marker }}"
+        ROUTER: "{{ nas_alloy_defaults.alloy_syslog_hostname }}"
+      changed_when: false
+
+    - name: Wait until both arrive at the stand-in
+      ansible.builtin.include_tasks: ../base/tasks/alloy-pushed.yml
+      loop: [tcp, udp]
+      loop_control:
+        loop_var: base_alloy_last
+
+    - name: List the listening TCP and UDP sockets
+      ansible.builtin.command: ss --no-header --listening --tcp --udp --numeric --processes
+      register: nas_sockets
+      changed_when: false
+
+    - name: Assert syslog listens on 1514 tcp and udp
+      ansible.builtin.assert:
+        that:
+          - base_alloy_pushed | map(attribute='case') | sort == ['tcp', 'udp']
+          - base_alloy_pushed | map(attribute='labels') | unique | list == [router_labels]
+          # ss prints * for a socket on all IPv4 and IPv6 addresses.
+          - alloy_sockets == ['tcp *:12345', 'tcp *:1514', 'udp *:1514']
+      vars:
+        router_labels:
+          job: syslog
+          source: mikrotik-rb4011
+          hostname: "{{ nas_alloy_defaults.alloy_syslog_hostname }}"
+          severity: warning
+          facility: daemon
+        alloy_sockets: >-
+          {{ nas_sockets.stdout_lines | select('search', '"alloy"')
+             | map('regex_replace', '^(\S+)\s+\S+\s+\S+\s+\S+\s+(\S+)\s.*$', '\1 \2') | sort }}
+
+    - name: Read the firewall inputs of the nas
+      ansible.builtin.set_fact:
+        nas_rules: "{{ firewall_rich_rules + firewall_extra_rich_rules }}"
+      vars:
+        restic_server_port: "{{ nas_restic_defaults.restic_server_port }}"
+
+    - name: Assert only the router's network reaches syslog and nothing opens the UI port
+      ansible.builtin.assert:
+        that:
+          - nas_rules | select('search', '"1514"') | sort == [syslog_rule ~ 'tcp" accept', syslog_rule ~ 'udp" accept']
+          - open_ports | length > 4
+          # A template that prints nothing gives None.
+          - opens_ui is none
+          - opens_syslog | trim == '1514 1514'
+      vars:
+        syslog_rule: 'rule family="ipv4" source address="10.10.0.0/24" port port="1514" protocol="'
+        open_ports: >-
+          {{ (firewall_allowed_ports | map('split', '/') | map('first') | list)
+             + (nas_rules | map('regex_search', 'port port="([0-9-]+)"', '\1') | map('first') | list) }}
+        opens_ui: >-
+          {% for p in open_ports if p.split('-') | first | int <= 12345 <= p.split('-') | last | int %}{{ p }} {% endfor %}
+        opens_syslog: >-
+          {% for p in open_ports if p.split('-') | first | int <= 1514 <= p.split('-') | last | int %}{{ p }} {% endfor %}

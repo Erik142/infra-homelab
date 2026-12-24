@@ -15,3 +15,4 @@
     - role: wahlberger.homelab.netcup_network
     - role: wahlberger.homelab.cloudflare_dns
     - role: wahlberger.homelab.restic_backup
+    - role: wahlberger.homelab.alloy

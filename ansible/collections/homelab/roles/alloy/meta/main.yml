@@ -1,0 +1,17 @@
+---
+galaxy_info:
+  role_name: alloy
+  author: Erik Wahlberger
+  description: Grafana Alloy, installed natively from Grafana's RPM repository, shipping logs and host metrics to Grafana Cloud.
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: opensuse
+      versions:
+        - "all"
+  galaxy_tags:
+    - grafana
+    - monitoring
+    - logging
+
+dependencies: []

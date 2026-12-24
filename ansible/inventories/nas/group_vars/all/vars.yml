@@ -137,15 +137,18 @@ firewall_rich_rules: >-
   {{ restic_server_allowed_sources
   | map('regex_replace', '^(.*)$', 'rule family="ipv4" source address="\1" port port="' ~ restic_server_port ~ '" protocol="tcp" accept')
   | list }}
-# Lab-Grab rules, applied by the firewall role next to firewall_rich_rules: the Labgrid
-# coordinator port and the serial console range, from the same sources.
+# Applied by the firewall role next to firewall_rich_rules: the Labgrid coordinator port and
+# the serial console range, from the Lab-Grab sources, and Alloy's syslog receiver, from the
+# router's network only (its messages are not authenticated).
 firewall_extra_rich_rules: >-
   {{ (lab_grab_coordinator_allowed_sources
   | map('regex_replace', '^(.*)$', 'rule family="ipv4" source address="\1" port port="20408" protocol="tcp" accept')
   | list)
   + (lab_grab_coordinator_allowed_sources
   | map('regex_replace', '^(.*)$', 'rule family="ipv4" source address="\1" port port="' ~ lab_grab_console_port_range ~ '" protocol="tcp" accept')
-  | list) }}
+  | list)
+  + ['rule family="ipv4" source address="10.10.0.0/24" port port="1514" protocol="tcp" accept',
+     'rule family="ipv4" source address="10.10.0.0/24" port port="1514" protocol="udp" accept'] }}
 
 # --- Reverse proxy (caddy role) ----------------------------------------------
 # DNS-01 via Cloudflare (not HTTP-01): this host has no public inbound port,
@@ -207,6 +210,13 @@ caddy_sites_base:
           tls_insecure_skip_verify
         }
       }
+  # Alloy's UI, a native service on the host (alloy role). It has no login, so only
+  # the UI is published: not the reload, support, profiling, metrics and component endpoints.
+  - host: alloy.de.int.wahlberger.dev
+    upstream: "host.containers.internal:12345"
+    extra: |
+      @private path /-/reload /-/support /debug /debug/* /metrics /metrics/* /api/v0/component/*
+      respond @private 404
 # Caddy joins unifi.network, and garage.network while Garage is enabled (their
 # roles create the network units and run before caddy in the host playbook).
 caddy_extra_networks: "{{ ['unifi.network'] + (['garage.network'] if garage_enabled | bool else []) }}"
@@ -326,6 +336,19 @@ n8n_oauth2_cookie_secret: "{{ vault_n8n_oauth2_cookie_secret | default('') }}"
 # this empty makes the role's assert fail cleanly rather than deploying an
 # agent that will never be able to connect to anything.
 beszel_agent_hub_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKz/U0NWhnhm19QvVrNu6sVuXiEPVdoPCrGMC8MzTNdH"
+
+# --- Alloy (logs and metrics to Grafana Cloud) ----------------------------------
+alloy_enabled: true
+# The MikroTik router sends its syslog here (port 1514, see firewall_extra_rich_rules).
+alloy_syslog_enabled: true
+# All addresses: Caddy runs in a container and cannot reach the host's loopback. Never open
+# 12345 in the firewall, the UI has no login.
+alloy_ui_listen_address: 0.0.0.0:12345
+alloy_loki_url: "{{ vault_alloy_loki_url | default('') }}"
+alloy_loki_username: "{{ vault_alloy_loki_username | default('') }}"
+alloy_prometheus_url: "{{ vault_alloy_prometheus_url | default('') }}"
+alloy_prometheus_username: "{{ vault_alloy_prometheus_username | default('') }}"
+alloy_token: "{{ vault_alloy_token | default('') }}"
 
 # --- Homepage (dashboard) ------------------------------------------------------
 # Links the edge host's and this NAS's services. rpi-karlsruhe is

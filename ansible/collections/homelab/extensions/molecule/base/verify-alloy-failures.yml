@@ -1,0 +1,274 @@
+---
+# Asserts for the alloy role under failure: the default listeners, rejected
+# pushes, a push outage and hostile syslog input. Imported by verify.yml.
+- name: Verify the default listeners
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Wait for the UI
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 12345
+        timeout: 30
+
+    - name: List the listening TCP and UDP sockets
+      ansible.builtin.command: ss --no-header --listening --tcp --udp --numeric --processes
+      register: base_alloy_sockets
+      changed_when: false
+
+    - name: Assert the default listeners are loopback only
+      ansible.builtin.assert:
+        that:
+          - alloy_sockets | map('split') | map(attribute=4) | list == ['127.0.0.1:12345']
+          - base_alloy_sockets.stdout is not search(':1514\s')
+      vars:
+        alloy_sockets: "{{ base_alloy_sockets.stdout_lines | select('search', '\"alloy\"') | list }}"
+
+- name: Verify rejected pushes and a push outage
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Choose a marker that no earlier run used
+      ansible.builtin.set_fact:
+        base_alloy_marker: "molecule-failures-{{ lookup('ansible.builtin.password', '/dev/null', length=12, chars=['ascii_lowercase']) }}"
+
+    - name: Read the clock of the container
+      ansible.builtin.command: date +%s
+      register: base_alloy_clock
+      changed_when: false
+
+    - name: Record the running service
+      ansible.builtin.include_tasks: tasks/alloy-state.yml
+
+    - name: Remember the running service
+      ansible.builtin.set_fact:
+        base_alloy_since: "{{ base_alloy_clock.stdout }}"
+        base_alloy_state_before: "{{ base_alloy_state.stdout }}"
+
+    - name: Reject pushes, first for good and then as rate limited
+      ansible.builtin.include_tasks: tasks/alloy-rejected.yml
+      loop: ["401", "429"]
+      loop_control:
+        loop_var: base_alloy_status
+
+    - name: Accept pushes again
+      ansible.builtin.file:
+        path: /run/push-standin.status
+        state: absent
+
+    - name: Write an entry that is accepted
+      ansible.builtin.command:
+        cmd: systemd-cat --priority=info
+        stdin: "{{ base_alloy_marker }} accepted"
+      changed_when: false
+
+    - name: Collect what arrived after the rejections
+      ansible.builtin.include_tasks: tasks/alloy-pushed.yml
+      vars:
+        base_alloy_last: accepted
+
+    - name: Record the service after the rejections
+      ansible.builtin.include_tasks: tasks/alloy-state.yml
+
+    # tasks/alloy-rejected.yml has already waited for each rejection in the journal.
+    - name: Assert rejected pushes are survived and logged
+      ansible.builtin.assert:
+        that:
+          - base_alloy_pushed | map(attribute='case') | intersect(['rejected-429', 'accepted']) | length == 2
+          # The retry message is a debug line. No other debug or info line may get through.
+          - base_alloy_log.stdout_lines | select('search', 'level=(debug|info)') | reject('search', 'error sending batch') | list | length == 0
+          - base_alloy_state.stdout == base_alloy_state_before
+          - "'ActiveState=active' in base_alloy_state.stdout_lines"
+
+    - name: Take both push endpoints down
+      ansible.builtin.systemd:
+        name: push-standin.service
+        state: stopped
+
+    - name: Write an entry every minute for five minutes
+      ansible.builtin.shell: |
+        date +%s
+        systemd-cat --priority=info sh -c 'for n in 1 2 3 4 5; do echo "$0 outage-$n"; sleep 60; done' "$MARKER"
+        date +%s
+      environment:
+        MARKER: "{{ base_alloy_marker }}"
+      register: base_alloy_outage
+      changed_when: false
+
+    - name: Bring both push endpoints back
+      ansible.builtin.systemd:
+        name: push-standin.service
+        state: started
+
+    - name: Collect the entries of the outage
+      ansible.builtin.include_tasks: tasks/alloy-pushed.yml
+      vars:
+        base_alloy_last: outage-5
+
+    - name: Wait for the samples of the outage
+      ansible.builtin.command:
+        argv: [grep, --fixed-strings, '"__name__": "node_load1"', /var/log/push-standin.jsonl]
+      register: base_alloy_samples
+      changed_when: false
+      until: base_alloy_samples.stdout_lines | map('from_json') | map(attribute='timestamp') | max > base_alloy_outage.stdout_lines[1] | int - 60
+      retries: 30
+      delay: 2
+
+    - name: Record the service after the outage
+      ansible.builtin.include_tasks: tasks/alloy-state.yml
+
+    # One scrape every 60 s: a window of at least 300 s holds five.
+    - name: Assert a 5 min push outage loses nothing
+      ansible.builtin.assert:
+        that:
+          - down_until - down_from >= 300
+          - cases | select('match', 'outage-') | list == ['outage-1', 'outage-2', 'outage-3', 'outage-4', 'outage-5']
+          - scrapes | select('ge', down_from) | select('le', down_until) | length >= 5
+          - base_alloy_state.stdout == base_alloy_state_before
+      vars:
+        down_from: "{{ base_alloy_outage.stdout_lines[0] | int }}"
+        down_until: "{{ base_alloy_outage.stdout_lines[1] | int }}"
+        cases: "{{ base_alloy_pushed | map(attribute='case') | list }}"
+        scrapes: "{{ base_alloy_samples.stdout_lines | map('from_json') | map(attribute='timestamp') | unique | list }}"
+
+- name: Verify hostile syslog input
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Switch the syslog receiver on
+      ansible.builtin.include_role:
+        name: wahlberger.homelab.alloy
+        tasks_from: config.yml
+      vars:
+        alloy_syslog_enabled: true
+        alloy_syslog_hostname: rb4011
+
+    - name: Restart Alloy with the receiver
+      ansible.builtin.meta: flush_handlers
+
+    - name: Wait for the receiver
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 1514
+        timeout: 30
+
+    - name: Reject syslog pushes only
+      ansible.builtin.copy:
+        dest: /run/push-standin.status
+        content: 429 syslog
+        mode: "0644"
+
+    - name: Send a message that is held back
+      ansible.builtin.shell: |
+        printf '<28>Dec 23 12:00:00 rb4011 %s held-back' "$MARKER" > /dev/udp/127.0.0.1/1514
+      args:
+        executable: /bin/bash
+      environment:
+        MARKER: "{{ base_alloy_marker }}"
+      changed_when: false
+
+    - name: Wait until Alloy logs the rejection
+      ansible.builtin.command:
+        argv: [journalctl, --unit=alloy.service, --output=cat, "--since=@{{ base_alloy_since }}"]
+      register: base_alloy_log
+      changed_when: false
+      until: base_alloy_log.stdout is search('component_id=loki\.write\.syslog .*429')
+      retries: 30
+      delay: 1
+
+    - name: Write a journal entry while syslog is blocked
+      ansible.builtin.command:
+        cmd: systemd-cat --priority=info
+        stdin: "{{ base_alloy_marker }} beside-syslog"
+      changed_when: false
+
+    - name: Collect what arrived while syslog is blocked
+      ansible.builtin.include_tasks: tasks/alloy-pushed.yml
+      vars:
+        base_alloy_last: beside-syslog
+
+    - name: Assert a blocked syslog queue does not hold back the journal
+      ansible.builtin.assert:
+        that:
+          - "'beside-syslog' in base_alloy_pushed | map(attribute='case')"
+          - "'held-back' not in base_alloy_pushed | map(attribute='case')"
+
+    - name: Accept syslog pushes again
+      ansible.builtin.file:
+        path: /run/push-standin.status
+        state: absent
+
+    - name: Wait for the message that was held back
+      ansible.builtin.include_tasks: tasks/alloy-pushed.yml
+      vars:
+        base_alloy_last: held-back
+
+    - name: Record the service before the flood
+      ansible.builtin.include_tasks: tasks/alloy-state.yml
+
+    - name: Remember the service before the flood
+      ansible.builtin.set_fact:
+        base_alloy_state_before: "{{ base_alloy_state.stdout }}"
+
+    - name: Send the flood and the invalid bytes
+      ansible.builtin.script:
+        cmd: "files/syslog_flood.py {{ base_alloy_marker }}"
+        executable: /usr/bin/python3
+      changed_when: false
+
+    - name: Let the limit recover
+      ansible.builtin.pause:
+        seconds: 30
+
+    - name: Send a valid message
+      ansible.builtin.shell: |
+        printf '<28>Dec 23 12:00:00 rb4011 %s after-flood' "$MARKER" > /dev/udp/127.0.0.1/1514
+      args:
+        executable: /bin/bash
+      environment:
+        MARKER: "{{ base_alloy_marker }}"
+      changed_when: false
+
+    - name: Collect what was forwarded
+      ansible.builtin.include_tasks: tasks/alloy-pushed.yml
+      vars:
+        base_alloy_last: after-flood
+
+    # Alloy logs a warning for each invalid packet, and the journal is shipped too.
+    - name: Count the shipped warnings about invalid packets
+      ansible.builtin.command: grep --count 'parsing syslog stream' /var/log/push-standin.jsonl
+      register: base_alloy_warnings
+      changed_when: false
+      failed_when: base_alloy_warnings.rc not in [0, 1]
+
+    - name: Record the service after the flood
+      ansible.builtin.include_tasks: tasks/alloy-state.yml
+
+    - name: Assert a syslog flood and malformed input are contained
+      ansible.builtin.assert:
+        that:
+          - flood | length <= 1000
+          # The burst of 500 gets through, so the flood did reach the receiver.
+          - flood | length >= 500
+          # Every message had its own host name. As a label, each would be a new stream.
+          - "flood | map(attribute='labels') | unique | list == [syslog_labels | combine({'hostname': 'other', 'severity': 'informational'})]"
+          - base_alloy_warnings.stdout | int in range(1, 1001)
+          - (base_alloy_pushed | selectattr('case', 'equalto', 'after-flood') | first).labels == syslog_labels
+          - base_alloy_state.stdout == base_alloy_state_before
+        fail_msg: "{{ flood | length }} flood messages and {{ base_alloy_warnings.stdout }} warnings were forwarded"
+      vars:
+        flood: "{{ base_alloy_pushed | selectattr('case', 'match', 'flood-') | list }}"
+        syslog_labels:
+          job: syslog
+          source: mikrotik-rb4011
+          hostname: rb4011
+          severity: warning
+          facility: daemon
+
+    - name: Restore the config of the scenario
+      ansible.builtin.include_role:
+        name: wahlberger.homelab.alloy
+        tasks_from: config.yml

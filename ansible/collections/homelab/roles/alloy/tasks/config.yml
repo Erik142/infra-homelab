@@ -1,0 +1,20 @@
+---
+- name: Look for Podman
+  ansible.builtin.stat:
+    path: /usr/bin/podman
+  register: alloy_podman
+
+- name: Look for the ZFS kernel module
+  ansible.builtin.stat:
+    path: "{{ alloy_zfs_module_path }}"
+  register: alloy_zfs_module
+
+- name: Write the Alloy config
+  ansible.builtin.template:
+    src: config.alloy.j2
+    dest: /etc/alloy/config.alloy
+    owner: root
+    group: root
+    mode: "0644"
+    validate: /usr/bin/alloy validate %s
+  notify: Restart alloy

@@ -69,6 +69,14 @@
         #   url: https://unifi-os-server
         #   username: <read-only user>
         #   password: <from vault>
+{% if alloy_enabled | default(false) | bool %}
+    - Alloy:
+        icon: alloy.svg
+        href: "https://alloy.de.int.wahlberger.dev"
+        description: Logs & metrics → Grafana Cloud
+        # Not ping: Alloy runs on the host itself, which always answers one.
+        siteMonitor: "http://host.containers.internal:12345"
+{% endif %}
 
 - ops.de.wahlberger.dev:
     - Semaphore UI:

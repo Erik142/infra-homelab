@@ -1,0 +1,25 @@
+---
+# Waits until the stand-in has the line "<base_alloy_marker> <base_alloy_last>" and
+# returns every pushed line of that marker as base_alloy_pushed: a list of
+# {case, labels, user, password_sha256}. Ansible logs its own arguments to the journal, so
+# only lines that start with the marker count.
+- name: Wait until the last entry arrives at the stand-in
+  ansible.builtin.command:
+    argv: [grep, --fixed-strings, "\"line\": \"{{ base_alloy_marker }} ", /var/log/push-standin.jsonl]
+  register: base_alloy_pushed_raw
+  changed_when: false
+  failed_when: false
+  until: >-
+    base_alloy_pushed_raw.stdout is search('"line": "' ~ base_alloy_marker ~ ' ' ~ base_alloy_last ~ '"')
+  # Longer than the longest retry delay after an outage (30 s).
+  retries: 60
+  delay: 1
+
+- name: Read the entries
+  ansible.builtin.set_fact:
+    base_alloy_pushed: >-
+      {%- set entries = [] -%}
+      {%- for entry in base_alloy_pushed_raw.stdout_lines | map('from_json') -%}
+      {%- set _ = entries.append(entry | combine({'case': entry.line.split(' ')[1]})) -%}
+      {%- endfor -%}
+      {{ entries }}

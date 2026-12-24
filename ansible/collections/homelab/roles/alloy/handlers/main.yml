@@ -1,0 +1,8 @@
+---
+- name: Restart alloy
+  ansible.builtin.systemd:
+    name: alloy.service
+    state: restarted
+    daemon_reload: true
+  # A fresh host under --check has no unit yet (the install was only simulated).
+  when: not ansible_check_mode

@@ -1,0 +1,25 @@
+---
+# Makes the stand-in answer with base_alloy_status and waits until Alloy has logged that
+# answer for logs and for metrics. A metrics push follows a scrape, so this takes up to 60 s.
+- name: "Reject every push with status {{ base_alloy_status }}"
+  ansible.builtin.copy:
+    dest: /run/push-standin.status
+    content: "{{ base_alloy_status }}"
+    mode: "0644"
+
+- name: Write an entry that gets rejected
+  ansible.builtin.command:
+    cmd: systemd-cat --priority=info
+    stdin: "{{ base_alloy_marker }} rejected-{{ base_alloy_status }}"
+  changed_when: false
+
+- name: Wait until Alloy logs the rejections in its own journal
+  ansible.builtin.command:
+    argv: [journalctl, --unit=alloy.service, --output=cat, "--since=@{{ base_alloy_since }}"]
+  register: base_alloy_log
+  changed_when: false
+  until:
+    - base_alloy_log.stdout is search('component_id=loki\.write\.grafana_cloud .*' ~ base_alloy_status)
+    - base_alloy_log.stdout is search('component_id=prometheus\.remote_write\.grafana_cloud .*' ~ base_alloy_status)
+  retries: 45
+  delay: 2
