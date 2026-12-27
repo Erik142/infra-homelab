@@ -1,6 +1,6 @@
 # Pinned CI tooling. Installed by .github/workflows/ci.yml (pip cache keyed on this file).
 # ansible-core matches Semaphore's bundled version: keep in step with it.
-ansible-core==2.22.0
+ansible-core==2.22.1
 ansible-lint
 yamllint
 molecule
