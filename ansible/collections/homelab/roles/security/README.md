@@ -99,6 +99,10 @@ parser takes serial and CA from the end of the line, where sshd writes them: tex
 the key ID cannot forge them. A login with a key in
 `security_ssh_login_notify_break_glass_keys` is mailed even from an ignored source,
 with "BREAK-GLASS" in the subject, the text and the HTML badge (FR-36).
+It is reported to Hush as service `ssh-break-glass`, which each host in the `hush`
+role's topology marks `always_notify`: sent at once, no AI triage, no quiet hours.
+A scheduled maintenance window still holds it, and a repeat within Hush's 15 minute
+dedupe window sends nothing.
 The mail has a text part and an HTML part. The HTML comes from
 `templates/login-email-template.html.j2` (deployed to
 `/etc/ssh-login-notify/email-template.html`, same look as the `reboot_notify`

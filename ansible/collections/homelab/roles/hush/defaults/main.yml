@@ -193,6 +193,7 @@ hush_config:
       services:
         hush: {}
         caddy: {always_notify: true}
+        ssh-break-glass: {always_notify: true}
         semaphore: {}
         restic-backup: {}
     edge.de.wahlberger.dev:
@@ -203,6 +204,7 @@ hush_config:
       grace: 5m
       services:
         pocket-id: {always_notify: true, aliases: [Pocket ID]}
+        ssh-break-glass: {always_notify: true}
         uptime-kuma: {}
         freshrss: {}
         restic-backup: {}
@@ -214,6 +216,7 @@ hush_config:
       grace: 10m
       services:
         btrfs-scrub: {always_notify: true}
+        ssh-break-glass: {always_notify: true}
         samba: {aliases: [smb]}
         tandoor: {}
         paperless: {aliases: [Paperless NGX]}
@@ -231,6 +234,8 @@ hush_config:
       aliases: [ci]
       up_check: {source: kuma, check: ci.de.int.wahlberger.dev}
       grace: 5m
+      services:
+        ssh-break-glass: {always_notify: true}
   maintenance:
     max_duration: 2h
     verify_after: 5m

@@ -16,6 +16,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import yaml
+
 ROLE = Path(__file__).resolve().parents[2] / "collections" / "homelab" / "roles" / "security"
 SCRIPT = ROLE / "files" / "ssh-login-notify.py"
 TEMPLATES = [
@@ -78,6 +80,32 @@ def run_process(lines, break_glass=""):
             mock.patch.object(notify, "load_template", lambda _env: read_template(TEMPLATES[0])):
         sent = notify.process(lines, {}, ZEROTIER_NETS, notify.parse_break_glass(break_glass))
     return sent, payloads
+
+
+class TestLoginNotifyBreakGlassIsUrgent(unittest.TestCase):
+    """A break-glass login must reach the owner at once, not in Hush's digest (FR-36)."""
+
+    def post_argv(self, break_glass):
+        with mock.patch.object(notify.subprocess, "run") as run, \
+                mock.patch.object(notify, "load_template", lambda _env: None):
+            notify.process([plain_line(BREAK_GLASS_FP, "203.0.113.9")], {"HUSH_TOKEN_FILE": "/t"},
+                           ZEROTIER_NETS, notify.parse_break_glass(break_glass))
+        return run.call_args.args[0]
+
+    def test_break_glass_login_is_posted_under_its_own_service(self):
+        self.assertEqual(self.post_argv(BREAK_GLASS_PUB)[-2:], ["ssh-login", "ssh-break-glass"])
+
+    def test_ordinary_login_has_no_service(self):
+        self.assertEqual(self.post_argv("")[-2:], ["ssh-login", ""])
+
+    def test_every_host_marks_the_service_always_notify(self):
+        defaults = yaml.safe_load((ROLE.parent / "hush" / "defaults" / "main.yml").read_text())
+        hosts = defaults["hush_config"]["hosts"]
+        for inventory in ("ci", "edge", "nas", "ops"):
+            with self.subTest(host=inventory):
+                (host,) = [h for h in hosts.values() if inventory in h.get("aliases", [])]
+                service = host.get("services", {}).get(notify.BREAK_GLASS_SERVICE, {})
+                self.assertIs(service.get("always_notify"), True)
 
 
 class TestLoginNotifyParsesCertLogin(unittest.TestCase):

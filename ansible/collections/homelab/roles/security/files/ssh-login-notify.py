@@ -37,6 +37,9 @@ import sys
 import time
 
 HUSH_POST = "/usr/local/bin/hush-post"
+# The Hush service of a break-glass login. The hush role marks it always_notify, so it is sent
+# at once instead of being triaged into the digest or held for quiet hours.
+BREAK_GLASS_SERVICE = "ssh-break-glass"
 DEFAULT_TEMPLATE = "/etc/ssh-login-notify/email-template.html"
 MAX_VALUE_LENGTH = 100
 SEND_TIMEOUT_SECONDS = 15
@@ -185,6 +188,8 @@ def build_payload(login, env, host, now, template=None):
         "If this was not you, treat the key as stolen: see the README incident note.\n"
     ) % (lead, c["HOST"], c["TIME"], c["USER"], c["ADDR"], c["PORT"], c["ALG"], c["FINGERPRINT"], certificate)
     payload = {"from": env.get("NOTIFY_FROM", ""), "to": [env.get("NOTIFY_TO", "")], "subject": subject, "text": text}
+    if break_glass:
+        payload["service"] = BREAK_GLASS_SERVICE
     if template is not None:
         payload["html"] = render_html(template, values)
     return payload
@@ -204,7 +209,7 @@ def send(payload, env):
     if not env.get("HUSH_TOKEN_FILE", ""):
         raise RuntimeError("HUSH_TOKEN_FILE is empty")
     subprocess.run(
-        [HUSH_POST, "problem", socket.gethostname(), "ssh-login"],
+        [HUSH_POST, "problem", socket.gethostname(), "ssh-login", payload.get("service", "")],
         input=payload["text"],
         text=True,
         env={**env, "HUSH_MESSAGE": payload["subject"], **hush_html_env(payload)},
