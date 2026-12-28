@@ -230,7 +230,8 @@ caddy_sites_base:
   # Alloy's UI, a native service on the host (alloy role). It has no login, so only
   # the UI is published: not the reload, support, profiling, metrics and component endpoints.
   - host: alloy.de.int.wahlberger.dev
-    upstream: "host.containers.internal:12345"
+    # Not only host.containers.internal: see the caddy role.
+    upstream: "{{ caddy_host_gateway | default('host.containers.internal') }}:12345"
     extra: |
       @private path /-/reload /-/support /debug /debug/* /metrics /metrics/* /api/v0/component/*
       respond @private 404

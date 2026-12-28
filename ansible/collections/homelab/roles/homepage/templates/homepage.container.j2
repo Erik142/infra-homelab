@@ -17,6 +17,7 @@ Network=caddy.network
 Network={{ n }}
 {% endfor %}
 Volume={{ homepage_data_dir }}/config:/app/config:Z
+Volume={{ homepage_data_dir }}/icons:/app/public/icons:ro,Z
 # Homepage (Next.js) refuses requests for hosts not in this list — REQUIRED
 # behind a reverse proxy with a custom domain, not optional hardening.
 Environment=HOMEPAGE_ALLOWED_HOSTS={{ homepage_url | regex_replace('^https?://', '') }}

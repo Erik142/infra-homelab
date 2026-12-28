@@ -3,24 +3,29 @@
 # intentionally excluded (legacy, being retired) — see the top-level README.
 - edge.de.wahlberger.dev:
     - Pocket ID:
+        icon: pocket-id.svg
         href: "{{ homepage_pocket_id_url }}"
         description: Passkey OIDC identity provider
         ping: "{{ homepage_pocket_id_url }}"
     - FreshRSS:
+        icon: freshrss.svg
         href: "{{ homepage_freshrss_url }}"
         description: RSS feed aggregator
         ping: "{{ homepage_freshrss_url }}"
     - Uptime Kuma:
+        icon: uptime-kuma.svg
         href: "{{ homepage_uptime_kuma_url }}"
         description: Uptime monitoring
         ping: "{{ homepage_uptime_kuma_url }}"
     - Beszel:
+        icon: beszel.svg
         href: "{{ homepage_beszel_url }}"
         description: Server and container resource monitoring
         ping: "{{ homepage_beszel_url }}"
 
 - NAS (nas.de.int.wahlberger.dev):
     - Tandoor:
+        icon: tandoor-recipes.svg
         href: "{{ tandoor_url }}"
         description: Recipe manager
         # Not {{ tandoor_url }}: that public hostname resolves (via public
@@ -32,32 +37,37 @@
         # container name resolves directly via Podman's network-scoped DNS.
         ping: "http://tandoor:80"
     - Paperless-ngx:
+        icon: paperless-ngx.svg
         href: "{{ paperless_ngx_url }}"
         description: Document management
         # See the tandoor ping comment above — same hairpin, same fix.
         ping: "http://paperless-ngx:8000"
     - Immich:
+        icon: immich.svg
         href: "{{ immich_url }}"
         description: Photo and video backup
         # See the tandoor ping comment above — same hairpin, same fix.
         ping: "http://immich-server:2283"
     - Forgejo:
+        icon: forgejo.svg
         href: "{{ forgejo_url }}"
         description: Git forge and container registry
         # See the tandoor ping comment above — same hairpin, same fix.
         ping: "http://forgejo:3000"
     - Lab-Grab:
+        icon: /icons/lab-grab.svg
         href: "{{ lab_grab_url }}"
         description: Lab bench reservations and Labgrid coordinator
         # See the tandoor ping comment above — same hairpin, same fix.
         ping: "http://lab-grab:8000"
     - n8n:
+        icon: n8n.svg
         href: "{{ n8n_url }}"
         description: Workflow automation (editor, behind Pocket ID)
         # See the tandoor ping comment above. n8n shares caddy.network with homepage.
         ping: "http://n8n:5678"
     - UniFi:
-        icon: unifi
+        icon: unifi.svg
         href: "{{ unifi_os_server_url }}"
         description: Network controller for the Wi-Fi access point
         # See the tandoor ping comment above.
@@ -75,21 +85,26 @@
         href: "https://alloy.de.int.wahlberger.dev"
         description: Logs & metrics → Grafana Cloud
         # Not ping: Alloy runs on the host itself, which always answers one.
-        siteMonitor: "http://host.containers.internal:12345"
+        # Not host.containers.internal: it can resolve to the unifi.network
+        # gateway, where the unifi_os_server guard drops the request.
+        siteMonitor: "http://{{ homepage_host_gateway | default('host.containers.internal') }}:12345"
 {% endif %}
 
 - ops.de.wahlberger.dev:
     - Semaphore UI:
+        icon: semaphore.svg
         href: "{{ homepage_semaphore_url }}"
         description: Ansible automation runner
         ping: "{{ homepage_semaphore_url }}"
     - Hush:
+        icon: /icons/hush.svg
         href: "{{ homepage_hush_url }}"
         description: Intelligent alerting (ZeroTier only)
         ping: "{{ homepage_hush_url }}"
 
 - NAS (truenas.boras.int.wahlberger.dev):
     - TrueNAS:
+        icon: truenas.svg
         href: "{{ homepage_truenas_url }}"
         description: TrueNAS instance in Sweden
         ping: "{{ homepage_truenas_url }}"

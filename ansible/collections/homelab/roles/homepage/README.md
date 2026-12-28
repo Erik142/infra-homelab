@@ -31,7 +31,7 @@ key per app and is out of scope for a first version.
 ## Adding/removing a service
 
 Edit `roles/homepage/templates/services.yaml.j2` directly — it's a plain
-grouped list, each entry an `href` + `description`, optionally a `ping` URL
+grouped list, each entry an `icon`, `href` + `description`, optionally a `ping` URL
 for a live status dot. No host edits needed beyond a re-run.
 
 **`ping` for a service running on this same NAS: use its internal
@@ -48,8 +48,9 @@ see `services.yaml.j2` for both patterns side by side.
 
 `ping` is an ICMP ping of the host in that URL. A native service on the NAS itself
 (Alloy) uses `siteMonitor` instead, an HTTP request to
-`http://host.containers.internal:<port>`: the NAS answers a ping even when the
-service is down.
+the NAS's `caddy.network` gateway: the NAS answers a ping even when the
+service is down. `host.containers.internal` is not used because it can resolve to the
+`unifi.network` gateway, where traffic to the host is dropped.
 
 ## `HOMEPAGE_ALLOWED_HOSTS`
 
@@ -59,9 +60,9 @@ environment variable — the Quadlet sets it from `homepage_url` automatically
 after changing `homepage_url` or adding an alternate hostname, check this is
 still correct.
 
-## Verify Homepage's icon library before relying on icons
+## Icons
 
-Most entries in `services.yaml.j2` have no `icon:` (left out deliberately —
-guessing filenames that don't exist in Homepage's bundled icon pack renders a
-broken image). Alloy's `alloy.svg` was checked against the pack. Check [gethomepage.dev's icon docs](https://gethomepage.dev/configs/services/#icons)
-for exact available names if you want to add them.
+Every entry in `services.yaml.j2` has an `icon:`. Use `<name>.svg` from
+[Dashboard Icons](https://github.com/homarr-labs/dashboard-icons) (check that the
+name exists). For our own services, copy the project's logo to `files/icons/`
+and use `/icons/<name>.svg`.

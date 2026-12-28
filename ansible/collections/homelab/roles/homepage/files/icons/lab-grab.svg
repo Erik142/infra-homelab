@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <style>.f{fill:#fff}.s{stroke:#fff}</style>
+  <defs>
+    <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+      <rect width="64" height="64" fill="#fff"/>
+      <g stroke="#000" stroke-width="9" stroke-linecap="round"><line x1="25" y1="10" x2="25" y2="17"/><line x1="39" y1="10" x2="39" y2="17"/></g>
+      <g fill="#000"><rect x="18.75" y="27" width="6.5" height="6.5" rx="1.8"/><rect x="28.75" y="27" width="6.5" height="6.5" rx="1.8"/><rect x="38.75" y="27" width="6.5" height="6.5" rx="1.8"/><rect x="18.75" y="37" width="6.5" height="6.5" rx="1.8"/><rect x="28.75" y="37" width="6.5" height="6.5" rx="1.8"/><rect x="38.75" y="37" width="6.5" height="6.5" rx="1.8"/></g>
+    </mask>
+  </defs>
+  <rect class="f" x="14" y="14" width="36" height="36" rx="9" mask="url(#m)"/>
+  <g class="s" stroke-width="5" stroke-linecap="round"><line x1="25" y1="10" x2="25" y2="17"/><line x1="39" y1="10" x2="39" y2="17"/></g>
+  <g class="f"><rect x="8" y="28.75" width="6" height="3"/><rect x="8" y="38.75" width="6" height="3"/><rect x="50" y="28.75" width="6" height="3"/><rect x="50" y="38.75" width="6" height="3"/><circle cx="6.5" cy="30.25" r="2.8"/><circle cx="6.5" cy="40.25" r="2.8"/><circle cx="57.5" cy="30.25" r="2.8"/><circle cx="57.5" cy="40.25" r="2.8"/></g>
+  <rect x="38.75" y="27" width="6.5" height="6.5" rx="1.8" fill="#22D3EE"/>
+</svg>

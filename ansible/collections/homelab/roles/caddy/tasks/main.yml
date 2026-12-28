@@ -100,6 +100,32 @@
   when: not caddy_host_network | bool
   notify: Restart caddy
 
+# With more than one network, host.containers.internal in this container can be the
+# gateway of any of them, and traffic to the host may be blocked there. caddy_sites can
+# use caddy_host_gateway, the host's address on caddy.network, instead.
+- name: Find the host's address on caddy.network
+  when: not caddy_host_network | bool and caddy_extra_networks | length > 0
+  block:
+    - name: Create the Caddy network
+      ansible.builtin.systemd:
+        name: caddy-network.service
+        state: started
+        daemon_reload: true
+      when: not ansible_check_mode
+
+    - name: Read the caddy.network gateway
+      ansible.builtin.command: >-
+        podman network inspect systemd-caddy --format {% raw %}'{{ (index .Subnets 0).Gateway }}'{% endraw %}
+      register: caddy_network_gateway
+      changed_when: false
+      check_mode: false
+      failed_when: caddy_network_gateway.rc != 0 and not ansible_check_mode
+
+    - name: Remember the caddy.network gateway
+      ansible.builtin.set_fact:
+        caddy_host_gateway: "{{ caddy_network_gateway.stdout | trim }}"
+      when: caddy_network_gateway.stdout | trim | length > 0
+
 # Cloudflare token, rendered root-only so it never appears in the
 # world-readable Quadlet unit or Caddyfile. Referenced from the Caddyfile as
 # {env.CLOUDFLARE_API_TOKEN}.
