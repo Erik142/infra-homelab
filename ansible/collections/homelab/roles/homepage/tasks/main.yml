@@ -16,6 +16,40 @@
     group: root
     mode: "0755"
 
+- name: Create the Homepage icon directory
+  ansible.builtin.file:
+    path: "{{ homepage_data_dir }}/icons"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# Logos that are not in Homepage's icon pack. Homepage only picks up new files on start.
+- name: Copy the Homepage icons
+  ansible.builtin.copy:
+    src: icons/
+    dest: "{{ homepage_data_dir }}/icons/"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart homepage
+
+# A host address on caddy.network. host.containers.internal may point at another
+# of Homepage's networks, whose traffic to the host can be blocked.
+- name: Read the caddy.network gateway
+  ansible.builtin.command: >-
+    podman network inspect systemd-caddy --format {% raw %}'{{ (index .Subnets 0).Gateway }}'{% endraw %}
+  register: homepage_caddy_gateway
+  changed_when: false
+  check_mode: false
+  failed_when: homepage_caddy_gateway.rc != 0 and not ansible_check_mode
+  when: alloy_enabled | default(false) | bool
+
+- name: Remember the host address for monitoring native services
+  ansible.builtin.set_fact:
+    homepage_host_gateway: "{{ homepage_caddy_gateway.stdout | trim }}"
+  when: homepage_caddy_gateway.stdout | default('') | trim | length > 0
+
 # No secrets here — plain links + ping-based status only, no API keys, no
 # Podman socket exposed to the dashboard. A change to either file restarts
 # the container below.

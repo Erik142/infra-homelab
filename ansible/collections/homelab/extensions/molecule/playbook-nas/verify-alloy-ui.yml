@@ -132,3 +132,19 @@
         services: "{{ nas_roles }}/homepage/templates/services.yaml.j2"
         groups_rendered: "{{ lookup('ansible.builtin.template', services) | from_yaml | combine }}"
         tiles: "{{ groups_rendered['NAS (nas.de.int.wahlberger.dev)'] | selectattr('Alloy', 'defined') | list }}"
+
+    - name: Assert the tile monitor address and that every tile has an icon
+      ansible.builtin.assert:
+        that:
+          - alloy.siteMonitor == 'http://192.0.2.1:12345'
+          - all_tiles | rejectattr('icon', 'defined') | list | length == 0
+          - local_icons | length > 0
+          - local_icons is subset(shipped_icons)
+      vars:
+        rendered: >-
+          {{ lookup('ansible.builtin.template', nas_roles ~ '/homepage/templates/services.yaml.j2',
+          template_vars={'homepage_host_gateway': '192.0.2.1'}) | from_yaml }}
+        all_tiles: "{{ rendered | map('dict2items') | flatten | map(attribute='value') | flatten | map('dict2items') | flatten | map(attribute='value') }}"
+        alloy: "{{ (rendered | combine)['NAS (nas.de.int.wahlberger.dev)'] | selectattr('Alloy', 'defined') | map(attribute='Alloy') | first }}"
+        local_icons: "{{ all_tiles | map(attribute='icon') | select('match', '/icons/') | map('basename') | list }}"
+        shipped_icons: "{{ query('ansible.builtin.fileglob', nas_roles ~ '/homepage/files/icons/*') | map('basename') | list }}"
