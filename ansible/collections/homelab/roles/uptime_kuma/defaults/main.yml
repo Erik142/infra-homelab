@@ -1,7 +1,7 @@
 ---
 # Default variables for the `uptime_kuma` role.
 
-uptime_kuma_image: docker.io/louislam/uptime-kuma:2.5.12
+uptime_kuma_image: docker.io/louislam/uptime-kuma:2.5.13
 
 # Host directory holding the rendered oauth2-proxy environment file (0600).
 uptime_kuma_data_dir: /opt/podman/uptime-kuma

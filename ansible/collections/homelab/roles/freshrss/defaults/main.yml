@@ -2,7 +2,7 @@
 # Default variables for the `freshrss` role.
 
 # FreshRSS image, pinned to a specific release for reproducibility.
-freshrss_image: docker.io/freshrss/freshrss:1.31.0
+freshrss_image: docker.io/freshrss/freshrss:1.31.1
 
 # Host directory for the rendered, root-only (0600) environment file that carries the
 # secrets (OIDC client secret, crypto key, admin password).

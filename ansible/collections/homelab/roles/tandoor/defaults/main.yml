@@ -4,7 +4,7 @@
 # Confirmed against upstream during the T-01 spike (2026-09-27): the official
 # image tag, an internal HTTP port of 80 (not 8080, the reqs/tandoor-replaces-mealie.md default
 # assumption), and PostgreSQL 16 as a supported major version.
-tandoor_image: "docker.io/vabene1111/recipes:2.7.8"
+tandoor_image: "docker.io/vabene1111/recipes:2.7.12"
 tandoor_db_image: "docker.io/library/postgres:16"
 
 tandoor_data_dir: /mnt/containers/tandoor
