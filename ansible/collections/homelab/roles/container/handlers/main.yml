@@ -8,6 +8,8 @@
 - name: Restart the container service
   ansible.builtin.systemd:
     daemon_reload: true
+    # Without the user scope, a rootless reload targets the system manager and is denied.
+    scope: "{{ 'user' if (container_user | default('')) | length > 0 else 'system' }}"
   become: true
   become_user: "{{ container_user | default(omit) }}"
   environment: >-
