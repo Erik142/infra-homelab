@@ -73,6 +73,7 @@ ssh_ca_hosts:
     connection_names_extra: []
     owner_sources:
       - 10.243.163.88/32
+      - 10.10.0.0/16
     semaphore_sources:
       - 62.238.112.178
       - 10.243.25.185
@@ -84,6 +85,7 @@ ssh_ca_hosts:
     connection_names_extra: []
     owner_sources:
       - 10.243.163.88/32
+      - 10.10.0.0/16
     semaphore_sources:
       - 10.243.25.185
       - 172.29.30.0/24
@@ -96,6 +98,7 @@ ssh_ca_hosts:
     connection_names_extra: []
     owner_sources:
       - 10.243.163.88/32
+      - 10.10.0.0/16
     semaphore_sources:
       - 62.238.112.178
       - 10.243.25.185

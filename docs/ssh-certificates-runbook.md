@@ -34,9 +34,9 @@ Owner sources per host (BR-11), as the host sees the connection:
 | Host | Reach it as | Owner sources accepted |
 |---|---|---|
 | `nas` | `nas.de.int.wahlberger.dev` | `10.10.0.0/16`, `<mac-zt>/32` |
-| `ops` | `ops.de.int.wahlberger.dev` | `10.243.163.88/32`, `<mac-zt>/32` |
-| `ci` | `10.243.73.1` | `10.243.163.88/32`, `<mac-zt>/32` |
-| `edge` | `edge.de.int.wahlberger.dev.` | `10.243.163.88/32`, `<mac-zt>/32` |
+| `ops` | `ops.de.int.wahlberger.dev` | `10.243.163.88/32`, `10.10.0.0/16`, `<mac-zt>/32` |
+| `ci` | `10.243.73.1` | `10.243.163.88/32`, `10.10.0.0/16`, `<mac-zt>/32` |
+| `edge` | `edge.de.int.wahlberger.dev.` | `10.243.163.88/32`, `10.10.0.0/16`, `<mac-zt>/32` |
 
 An owner login over a public name (`ops.de.wahlberger.dev`, `ci.de.wahlberger.dev`, `edge.de.wahlberger.dev`) is refused by design. Use the break-glass key there.
 
@@ -148,6 +148,8 @@ ansible-playbook wahlberger.homelab.ci -i inventories/ci/hosts.yml --tags ssh_ce
    `--check` reports the certificate it would issue without issuing it.
 4. Run [Per-host verification](#per-host-verification). Then the second apply of the same command must report 0 changed.
 
+**Progress:** `ci` passed on 2026-12-28 (break-glass login, owner certificate from the Mac's ZeroTier address and from the LAN, refusal from `ops`, host certificate, second apply 0 changed). The LAN login needed `10.10.0.0/16` in the owner sources and two ZeroTier flow rules (LAN to `ci` port 22, and replies).
+
 **Gate (per host):** break-glass login, `test_owner_cert_login` (LAN and Mac ZeroTier), refusal from another source, `test_host_cert_principals`, break-glass `known_hosts` check, second apply 0 changed.
 
 **Rollback (per host):** set `ssh_certificates_enabled: false` and apply the same tags (check first). The role stops the renewal timer, removes the drop-in, runs `sshd -t`, reloads sshd, and only then removes CA keys, principals, KRL, host certificate, CA root and renewal units (FR-35). sshd returns to key-only login; the static keys were never removed. The break-glass key stays authorized.
@@ -252,7 +254,7 @@ Host breakglass-<host>
     StrictHostKeyChecking yes
 ```
 
-The break-glass key has no `from=` option on purpose: it works from anywhere. Each login sends a mail marked break-glass, even from an ignored source. `MaxAuthTries 3` stays; `IdentitiesOnly` keeps the client to one offer. When done: `SSH_AUTH_SOCK=~/.ssh/breakglass-agent.sock ssh-agent -k`.
+The break-glass key has no `from=` option on purpose: it works from anywhere the network lets you reach `sshd`. `ci` opens SSH only in the `zerotier` firewalld zone, so there it needs ZeroTier or the LAN route; without either, use netcup's console. Its public name is behind Cloudflare and never accepts SSH. Each login sends a mail marked break-glass, even from an ignored source. `MaxAuthTries 3` stays; `IdentitiesOnly` keeps the client to one offer. When done: `SSH_AUTH_SOCK=~/.ssh/breakglass-agent.sock ssh-agent -k`.
 
 ## User CA rotation
 
