@@ -23,6 +23,9 @@ User={{ step_ca_uid }}
 Group={{ step_ca_gid }}
 NoNewPrivileges=true
 DropCapability=ALL
+# The upstream step-ca binary has the file capability cap_net_bind_service+ep: exec fails
+# ("Operation not permitted") unless it is in the bounding set. The CA port needs no capability.
+AddCapability=NET_BIND_SERVICE
 ReadOnly=true
 Environment=STEPPATH={{ step_ca_data_dir }}
 # Same path inside and outside, so ca.json names host paths. `:Z` relabels only these.

@@ -14,6 +14,7 @@ grows a new key fails the scenario instead of running with weaker settings:
   User=, Group=         User=, Group=
   NoNewPrivileges=true  NoNewPrivileges=yes
   DropCapability=ALL    CapabilityBoundingSet= (empty), AmbientCapabilities= (empty)
+  AddCapability=NET_BIND_SERVICE  CapabilityBoundingSet=CAP_NET_BIND_SERVICE
   ReadOnly=true         ProtectSystem=strict (writable: the read-write volumes)
   Volume=src:dst[:opts] BindPaths= / BindReadOnlyPaths= (ro), ReadWritePaths= otherwise
   Environment=          Environment=
@@ -73,6 +74,8 @@ def container_lines(pairs: list[tuple[str, str]]) -> tuple[list[str], str]:
             service.append("NoNewPrivileges=yes")
         elif key == "DropCapability" and value == "ALL":
             service += ["CapabilityBoundingSet=", "AmbientCapabilities="]
+        elif key == "AddCapability" and value == "NET_BIND_SERVICE":
+            service.append("CapabilityBoundingSet=CAP_NET_BIND_SERVICE")
         elif key == "ReadOnly" and value == "true":
             read_only = True
         elif key == "Environment":

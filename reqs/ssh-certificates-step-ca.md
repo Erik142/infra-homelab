@@ -42,7 +42,7 @@ SSH certificates have no CA hierarchy: the SSH user and host CA keys that sign m
 ### Functional Requirements
 CA service (`nas`)
 - FR-01 [Must]: The CA container shall use the host network, and firewall rules on its port shall accept only loopback, `10.10.0.0/16` and `10.243.0.0/16` (same pattern as `restic_server` on `nas`); `nas` keeps no public inbound port.
-- FR-51 [Must]: The CA container shall run as a non-root `User=`, with `NoNewPrivileges`, `DropCapability=ALL`, and an image pinned by digest.
+- FR-51 [Must]: The CA container shall run as a non-root `User=`, with `NoNewPrivileges`, `DropCapability=ALL` plus only `AddCapability=NET_BIND_SERVICE` (the upstream binary's file capability requires it), and an image pinned by digest.
 - FR-52 [Must]: Ansible shall render the CA configuration with exactly four provisioners (OIDC owner, JWK Semaphore, JWK host bootstrap, SSHPOP), each OIDC/JWK provisioner with its own SSH `templateFile`, and remote administration disabled (`enableAdmin: false`). Open-source step-ca ignores provisioner `policy` (spike T-01), so these templates are the enforcement.
 - FR-53 [Must]: Every provisioner shall deny X.509 certificate issuance (each OIDC/JWK provisioner has an X.509 template that always fails; SSHPOP has no X.509 signing).
 - FR-02 [Must]: The CA shall store the intermediate X.509 key and the active user and host CA keys encrypted, with passwords held in an Ansible Vault file of `nas` under its own vault id, whose password Semaphore does not hold, and in 1Password.
