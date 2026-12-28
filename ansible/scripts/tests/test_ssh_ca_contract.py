@@ -50,9 +50,9 @@ BR05 = {
 # BR-11 rows without the Mac's ZeroTier address (that one is a separate contract value).
 BR11 = {
     "nas": ["10.10.0.0/16"],
-    "ops": ["10.243.163.88/32"],
-    "ci": ["10.243.163.88/32"],
-    "edge": ["10.243.163.88/32"],
+    "ops": ["10.243.163.88/32", "10.10.0.0/16"],
+    "ci": ["10.243.163.88/32", "10.10.0.0/16"],
+    "edge": ["10.243.163.88/32", "10.10.0.0/16"],
 }
 ZEROTIER = ipaddress.ip_network("10.243.0.0/16")
 SEMAPHORE_KEY_COMMENT = "semaphore-automation@ops.de.wahlberger.dev"

@@ -60,35 +60,39 @@ Ansible-managed, so this is set up by hand. It needs the home LAN or ZeroTier.
    `step ca bootstrap --ca-url https://nas.de.int.wahlberger.dev:9000 --fingerprint <root fingerprint>`
    (the fingerprint is `ssh_ca_root_fingerprint` in `ansible/inventories/shared/ssh_ca.yml`).
    The root stays in `~/.step`; it is not added to the macOS trust store.
-2. **Get a certificate.** Keep the certificate in its own agent, so the client offers
-   it first and the 1Password agent's keys never count against `MaxAuthTries 3`:
+2. **Trust the hosts' certificates.** Write the `@cert-authority` lines (active and
+   standby host CA key, every connection name) to their own file (needs PyYAML; it
+   prints nothing and exits 1 while the CA keys are empty):
 
    ```sh
-   ssh-agent -a ~/.ssh/step-agent.sock          # once after each boot
-   SSH_AUTH_SOCK=~/.ssh/step-agent.sock step ssh login <your email> --provisioner owner
+   python3 ansible/scripts/ssh-known-hosts.py > ~/.ssh/known_hosts_step_ca
    ```
 
-   The browser opens Pocket ID (callback `http://127.0.0.1:10000`). The certificate
-   lasts 12 h; run the command again when it expires. Check with
-   `SSH_AUTH_SOCK=~/.ssh/step-agent.sock ssh-add -l`.
-3. **Trust the hosts' certificates.** Append the `@cert-authority` lines (active and
-   standby host CA key, every connection name) to `~/.ssh/known_hosts`:
-   `python3 ansible/scripts/ssh-known-hosts.py >> ~/.ssh/known_hosts` (needs PyYAML;
-   it prints nothing and exits 1 while the CA keys are empty).
-4. **Client config (`~/.ssh/config`, above any `Host *` that sets `IdentityAgent`).**
-   Use the names the certificate is accepted for (`BR-11`: LAN or ZeroTier names, not
-   the public ones):
+3. **Install the client files** from `ansible/scripts/ssh-client/`:
 
-   ```
-   Host nas.de.int.wahlberger.dev ops.de.int.wahlberger.dev 10.243.73.1 edge.de.int.wahlberger.dev edge.de.int.wahlberger.dev.
-       User erikwahlberger
-       IdentityAgent ~/.ssh/step-agent.sock
-       StrictHostKeyChecking yes
+   ```sh
+   cd ansible/scripts/ssh-client
+   install -m 700 step-ca-login ~/.ssh/step-ca-login
+   install -m 600 step-ca.conf ~/.ssh/step-ca.conf
+   install -m 644 dev.wahlberger.step-ca-agent.plist ~/Library/LaunchAgents/
+   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.wahlberger.step-ca-agent.plist
    ```
 
-   No `IdentitiesOnly` here: with it, ssh offers only keys named by an `IdentityFile`,
-   and the certificate in the agent is not named. The agent holds only the step
-   certificate, so it is the first and only offer.
+   Then put `Include ~/.ssh/step-ca.conf` at the **top** of `~/.ssh/config`, above any
+   `Host *` that sets `IdentityAgent`. `step-ca-login` names the owner email and
+   `step-ca.conf` the host addresses; edit them if they change.
+
+4. **Log in.** `ssh nas`, `ssh ops`, `ssh ci`, `ssh edge` (or the full internal names;
+   `BR-11`: certificates are refused over the public names). The LaunchAgent keeps a
+   dedicated `ssh-agent` on `~/.ssh/step-ca-agent.sock`, so the 1Password agent's keys
+   never count against `MaxAuthTries 3`. When that agent holds no valid certificate,
+   `step-ca-login` runs `step ssh login`, which opens Pocket ID in the browser
+   (callback `http://127.0.0.1:10000`); the certificate lasts 12 h. If the CA or
+   Pocket ID is down, ssh falls back to your normal keys; after static key retirement
+   that means the break-glass key.
+
+   Anything that runs `ssh` to these hosts, Ansible included, triggers the same login,
+   so a run with an expired certificate waits for the browser.
 5. **Break-glass.** When Pocket ID or the CA is down, the Mac is off the LAN and off
    ZeroTier, or the login goes over a public name, use the host's break-glass key
    from 1Password: load it into a throwaway agent and use an entry with

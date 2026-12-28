@@ -35,7 +35,7 @@ ssh_ca_account: erikwahlberger
 
 # The Mac's pinned ZeroTier address (<mac-zt>, plain IPv4 inside 10.243.0.0/16).
 # Added as /32 to every host's owner sources and to the certificate's source-address.
-ssh_ca_owner_mac_zerotier_address: ""
+ssh_ca_owner_mac_zerotier_address: "10.243.215.10"
 
 # Semaphore source list: the union of the per-host lists below (FR-11). The CA's
 # Semaphore template writes it into source-address; written like the from= lists.
@@ -73,6 +73,7 @@ ssh_ca_hosts:
     connection_names_extra: []
     owner_sources:
       - 10.243.163.88/32
+      - 10.10.0.0/16
     semaphore_sources:
       - 62.238.112.178
       - 10.243.25.185
@@ -84,6 +85,7 @@ ssh_ca_hosts:
     connection_names_extra: []
     owner_sources:
       - 10.243.163.88/32
+      - 10.10.0.0/16
     semaphore_sources:
       - 10.243.25.185
       - 172.29.30.0/24
@@ -96,6 +98,7 @@ ssh_ca_hosts:
     connection_names_extra: []
     owner_sources:
       - 10.243.163.88/32
+      - 10.10.0.0/16
     semaphore_sources:
       - 62.238.112.178
       - 10.243.25.185

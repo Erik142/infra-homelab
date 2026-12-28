@@ -29,6 +29,7 @@ hush_recovery_units_base:
   - paperless-ngx.service
   - paperless-redis.service
   - restic-server.service
+  - ssh-login-notify.service
   - tandoor-db.service
   - tandoor.service
   - unifi-os-server.service

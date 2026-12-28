@@ -22,7 +22,7 @@ SSH certificates have no CA hierarchy: the SSH user and host CA keys that sign m
 | break-glass key | One passphrase-protected Ed25519 key per host, private half in its own 1Password item, not on any disk and not in the 1Password SSH agent by default. |
 | connection names | Every string a client uses to reach a host (BR-05). |
 | Semaphore source list | `62.238.112.178`, `10.243.25.185`, `172.29.30.0/24` (union of today's `from=` lists); each host keeps its own subset (BR-04). |
-| owner source list | Addresses an `owner` certificate is valid from: `10.10.0.0/16` (home LAN), `10.243.163.88/32` (MikroTik ZeroTier address; home LAN traffic to ZeroTier hosts is masqueraded to it), and the Mac's pinned ZeroTier address as `/32`. No public address. Per host: BR-11. |
+| owner source list | Addresses an `owner` certificate is valid from: `10.10.0.0/16` (home LAN), `10.243.163.88/32` (MikroTik ZeroTier address, for masqueraded LAN traffic), and the Mac's pinned ZeroTier address as `/32`. No public address. Per host: BR-11. |
 | retirement flag | Per-host inventory boolean; true removes that host's static keys (FR-34). |
 
 ### Actors
@@ -42,7 +42,7 @@ SSH certificates have no CA hierarchy: the SSH user and host CA keys that sign m
 ### Functional Requirements
 CA service (`nas`)
 - FR-01 [Must]: The CA container shall use the host network, and firewall rules on its port shall accept only loopback, `10.10.0.0/16` and `10.243.0.0/16` (same pattern as `restic_server` on `nas`); `nas` keeps no public inbound port.
-- FR-51 [Must]: The CA container shall run as a non-root `User=`, with `NoNewPrivileges`, `DropCapability=ALL`, and an image pinned by digest.
+- FR-51 [Must]: The CA container shall run as a non-root `User=`, with `NoNewPrivileges`, `DropCapability=ALL` plus only `AddCapability=NET_BIND_SERVICE` (the upstream binary's file capability requires it), and an image pinned by digest.
 - FR-52 [Must]: Ansible shall render the CA configuration with exactly four provisioners (OIDC owner, JWK Semaphore, JWK host bootstrap, SSHPOP), each OIDC/JWK provisioner with its own SSH `templateFile`, and remote administration disabled (`enableAdmin: false`). Open-source step-ca ignores provisioner `policy` (spike T-01), so these templates are the enforcement.
 - FR-53 [Must]: Every provisioner shall deny X.509 certificate issuance (each OIDC/JWK provisioner has an X.509 template that always fails; SSHPOP has no X.509 signing).
 - FR-02 [Must]: The CA shall store the intermediate X.509 key and the active user and host CA keys encrypted, with passwords held in an Ansible Vault file of `nas` under its own vault id, whose password Semaphore does not hold, and in 1Password.
@@ -108,7 +108,7 @@ Clients and login notice
 - FR-39 [Must]: When a login uses a certificate, ssh-login-notify shall report the certificate key ID, serial and signing CA fingerprint for any key and CA type (`<TYPE>-CERT SHA256:<fp> ID <key id> (serial <n>) CA <TYPE> SHA256:<fp>`; today's parser ignores certificate log lines, so certificate logins would send no mail).
 
 ZeroTier
-- FR-50 [Must]: The ZeroTier network shall drop traffic whose source IP is not assigned to the sending member, except traffic from the MikroTik gateway member, which forwards LAN addresses (e.g. `drop not chr ipauth and not ztsrc <mikrotik-member-id>;`). Needs a live test; rules live in ZeroTier Central.
+- FR-50 [Must]: The ZeroTier network shall drop traffic whose source IP claims `10.243.0.0/16` or `10.10.0.0/16` but is not assigned to the sending member (other source ranges are routed sites and pass), except traffic from the MikroTik gateway member, which forwards LAN addresses (e.g. `drop not chr ipauth and ipsrc 10.243.0.0/16 and not ztsrc <mikrotik-member-id>;`, and the same for `10.10.0.0/16`). Needs a live test; rules live in ZeroTier Central.
 - FR-63 [Must]: With the FR-50 rule active, `ops` shall still reach `nas` on port 22, the CA port and the restic-server port 8000, and the Mac shall still reach `nas` over ZeroTier.
 
 CA rotation and revocation
@@ -139,14 +139,14 @@ Documentation
 - BR-08: `MaxAuthTries 3` stays; clients offer the certificate within the first 3 attempts (client config, not a server change).
 - BR-09: The Semaphore provisioner password exists only in the Semaphore host's Vault and 1Password, not on `nas` (the CA holds only the encrypted provisioner key).
 - BR-10: Rollout phases, each gated by the owner: P0 offline key ceremony (root, intermediate, active and standby SSH CA keys with explicitly chosen key types, break-glass keys); P1 CA on `nas`, ZeroTier rule with its live tests (FR-50, FR-63), restore test from the local btrbk snapshot (FR-45); P2 per host: CA trust and host certificate with static keys kept, then verify; P3 issuance timer on `ops` and Semaphore switched to certificates (container restarted first, so no ControlPersist master opened before strict checking is reused), verified against all four hosts; P4 static key retirement per BR-01/BR-02.
-- BR-11: Owner source list per host, from what each host sees (home LAN traffic to ZeroTier hosts is masqueraded to `10.243.163.88`; ZeroTier traffic to the LAN is not NATed). The certificate's `source-address` is the union; the host's principals line repeats its own row:
+- BR-11: Owner source list per host, from what each host sees (home LAN traffic reaches ZeroTier hosts un-NATed with its `10.10.0.0/16` address, measured 2026-12-28; `10.243.163.88` stays for the case where the MikroTik masquerades it; ZeroTier traffic to the LAN is not NATed). The certificate's `source-address` is the union; the host's principals line repeats its own row:
 
   | Host | Reached by the owner as | Owner sources accepted |
   |---|---|---|
   | `nas` | `nas.de.int.wahlberger.dev` (LAN `10.10.0.100`) | `10.10.0.0/16`, `<mac-zt>/32` |
-  | `ops` | `ops.de.int.wahlberger.dev` (ZeroTier) | `10.243.163.88/32`, `<mac-zt>/32` |
-  | `ci` | `10.243.73.1` (ZeroTier) | `10.243.163.88/32`, `<mac-zt>/32` |
-  | `edge` | `edge.de.int.wahlberger.dev.` (ZeroTier) | `10.243.163.88/32`, `<mac-zt>/32` |
+  | `ops` | `ops.de.int.wahlberger.dev` (ZeroTier) | `10.243.163.88/32`, `10.10.0.0/16`, `<mac-zt>/32` |
+  | `ci` | `10.243.73.1` (ZeroTier) | `10.243.163.88/32`, `10.10.0.0/16`, `<mac-zt>/32` |
+  | `edge` | `edge.de.int.wahlberger.dev.` (ZeroTier) | `10.243.163.88/32`, `10.10.0.0/16`, `<mac-zt>/32` |
 
   Public names (`ops.de.wahlberger.dev`, `ci.de.wahlberger.dev`, `edge.de.wahlberger.dev`) remain host-certificate principals (BR-05), but an owner login over them needs the break-glass key. `10.243.0.0/16` is deliberately not used: it would accept the ZeroTier addresses of `edge`, `ops` and `ci`. The Semaphore source list keeps the public `62.238.112.178` (`ops`' own address, unchanged from today's `from=`); it never applies to `owner`.
 
