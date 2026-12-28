@@ -13,7 +13,7 @@ lab_grab_registry_username: ""
 lab_grab_registry_token: ""
 
 lab_grab_db_image: "docker.io/library/postgres:16-alpine"
-lab_grab_redis_image: "docker.io/library/redis:7-alpine"
+lab_grab_redis_image: "docker.io/library/redis:8-alpine"
 lab_grab_coordinator_image: "docker.io/labgrid/coordinator:v26.0.2"
 lab_grab_exporter_image: "docker.io/labgrid/exporter:v26.0.2"
 
