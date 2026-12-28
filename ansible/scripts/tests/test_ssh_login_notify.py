@@ -16,6 +16,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import yaml
+
 ROLE = Path(__file__).resolve().parents[2] / "collections" / "homelab" / "roles" / "security"
 SCRIPT = ROLE / "files" / "ssh-login-notify.py"
 TEMPLATES = [
@@ -27,6 +29,17 @@ TEMPLATES = [
 def read_template(path):
     """The template as Ansible renders it: these templates use no Jinja beyond the comment."""
     return re.sub(r"\{#.*?#\}\n?", "", path.read_text(encoding="utf-8"), flags=re.DOTALL)
+
+
+def inventory_hosts(node):
+    """Every host name under any "hosts" key of a YAML inventory."""
+    if not isinstance(node, dict):
+        return []
+    return [
+        name
+        for key, value in node.items()
+        for name in (value if key == "hosts" else inventory_hosts(value))
+    ]
 
 
 def load_module():
@@ -78,6 +91,35 @@ def run_process(lines, break_glass=""):
             mock.patch.object(notify, "load_template", lambda _env: read_template(TEMPLATES[0])):
         sent = notify.process(lines, {}, ZEROTIER_NETS, notify.parse_break_glass(break_glass))
     return sent, payloads
+
+
+class TestLoginNotifyBreakGlassIsUrgent(unittest.TestCase):
+    """A break-glass login must reach the owner at once, not in Hush's digest (FR-36)."""
+
+    def post_argv(self, break_glass):
+        with mock.patch.object(notify.subprocess, "run") as run, \
+                mock.patch.object(notify, "load_template", lambda _env: None):
+            notify.process([plain_line(BREAK_GLASS_FP, "203.0.113.9")], {"HUSH_TOKEN_FILE": "/t"},
+                           ZEROTIER_NETS, notify.parse_break_glass(break_glass))
+        return run.call_args.args[0]
+
+    def test_break_glass_login_is_posted_under_its_own_service(self):
+        self.assertEqual(self.post_argv(BREAK_GLASS_PUB)[-2:], ["ssh-login:203.0.113.9", "ssh-break-glass"])
+
+    def test_ordinary_login_has_no_service(self):
+        self.assertEqual(self.post_argv("")[-2:], ["ssh-login", ""])
+
+    def test_every_host_marks_the_service_always_notify(self):
+        defaults = yaml.safe_load((ROLE.parent / "hush" / "defaults" / "main.yml").read_text())
+        hosts = defaults["hush_config"]["hosts"]
+        for inventory in ("ci", "edge", "nas", "ops"):
+            path = ROLE.parents[3] / "inventories" / inventory / "hosts.yml"
+            # The script posts the system hostname, which is the inventory name.
+            (name,) = inventory_hosts(yaml.safe_load(path.read_text()))
+            with self.subTest(host=name):
+                (host,) = [h for key, h in hosts.items() if name == key or name in h.get("aliases", [])]
+                service = host.get("services", {}).get(notify.BREAK_GLASS_SERVICE, {})
+                self.assertIs(service.get("always_notify"), True)
 
 
 class TestLoginNotifyParsesCertLogin(unittest.TestCase):
