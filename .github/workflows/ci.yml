@@ -68,13 +68,7 @@ jobs:
       - name: Install CI tooling
         run: pip install -r requirements-ci.txt
 
-      # The key deliberately ignores role changes: the cache is for third-party collections.
-      # lint.sh and molecule.sh reinstall the homelab collection over any restored copy.
-      - id: galaxy-cache
-        uses: actions/cache@v6
-        with:
-          path: ansible/collections/ansible_collections
-          key: galaxy-${{ runner.os }}-${{ hashFiles('ansible/collections/homelab/galaxy.yml', 'ansible/requirements.yml') }}
+      - uses: ./.github/actions/galaxy-collections
 
       # For the SSH certificate script tests. Same version as the openSUSE step-cli package
       # the hosts install; bump the version and both checksums together (not on Renovate).
@@ -98,7 +92,7 @@ jobs:
           "$RUNNER_TEMP/step_${STEP_VERSION}/bin/step" version
           echo "$RUNNER_TEMP/step_${STEP_VERSION}/bin" >> "$GITHUB_PATH"
 
-      # Installs the collection (on cache miss), then yamllint, ansible-lint, the role
+      # Refreshes the homelab collection, then yamllint, ansible-lint, the role
       # coverage check, --syntax-check for each host playbook and the script unit tests.
       - name: Lint, coverage and syntax check
         run: scripts/lint.sh
@@ -146,20 +140,7 @@ jobs:
       - name: Install CI tooling
         run: pip install -r requirements-ci.txt
 
-      - id: galaxy-cache
-        uses: actions/cache@v6
-        with:
-          path: ansible/collections/ansible_collections
-          key: galaxy-${{ runner.os }}-${{ hashFiles('ansible/collections/homelab/galaxy.yml', 'ansible/requirements.yml', 'ansible/collections/homelab/extensions/molecule/requirements.yml') }}
-
-      - name: Install collection requirements
-        if: steps.galaxy-cache.outputs.cache-hit != 'true'
-        run: ansible-galaxy collection install -r requirements.yml -p collections --force
-
-      # Test-only collections (community.docker for molecule's docker driver). Outside the
-      # cache gate: a cache hit can restore a copy written without them.
-      - name: Install molecule test collections
-        run: ansible-galaxy collection install -r collections/homelab/extensions/molecule/requirements.yml -p collections --force
+      - uses: ./.github/actions/galaxy-collections
 
       # Layers are cached in GitHub's cache, so each leg rebuilds only what changed.
       - uses: docker/setup-buildx-action@v4
