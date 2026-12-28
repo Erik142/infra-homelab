@@ -148,7 +148,7 @@ ansible-playbook wahlberger.homelab.ci -i inventories/ci/hosts.yml --tags ssh_ce
    `--check` reports the certificate it would issue without issuing it.
 4. Run [Per-host verification](#per-host-verification). Then the second apply of the same command must report 0 changed.
 
-**Progress:** `ci` passed on 2026-12-28 (break-glass login, owner certificate from the Mac's ZeroTier address and from the LAN, refusal from `ops`, host certificate, second apply 0 changed). The LAN login needed `10.10.0.0/16` in the owner sources and two ZeroTier flow rules (LAN to `ci` port 22, and replies). On `ops` the LAN login and the refusal (through `edge`, since `ops` allows no TCP forwarding and `ci` cannot reach it) passed the same day; the login from the Mac's ZeroTier address passed too.
+**Progress:** `ci` passed on 2026-12-28 (break-glass login, owner certificate from the Mac's ZeroTier address and from the LAN, refusal from `ops`, host certificate, second apply 0 changed). The LAN login needed `10.10.0.0/16` in the owner sources and two ZeroTier flow rules (LAN to `ci` port 22, and replies). On `ops` the LAN login and the refusal (through `edge`, since `ops` allows no TCP forwarding and `ci` cannot reach it) passed the same day; the login from the Mac's ZeroTier address passed too. `edge` passed too (refusal tested over its public name).
 
 **Gate (per host):** break-glass login, `test_owner_cert_login` (LAN and Mac ZeroTier), refusal from another source, `test_host_cert_principals`, break-glass `known_hosts` check, second apply 0 changed.
 
