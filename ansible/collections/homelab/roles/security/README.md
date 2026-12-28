@@ -16,6 +16,7 @@ target openSUSE.
 | `security_ssh_extra_directives` | `[]` | Extra `Keyword value` lines, applied first and validated like the fixed ones. |
 | `security_ssh_login_notify_enabled` | `true` | Email on SSH logins from public sources. |
 | `security_ssh_login_notify_ignore` | loopback + `security_fail2ban_ignoreip` | Sources that never send that email. |
+| `security_ssh_login_notify_break_glass_keys` | `[]` | Break-glass public keys (or `SHA256:` fingerprints): mailed from any source, marked break-glass. |
 | `security_fail2ban_enabled` | `true` | Install/enable fail2ban for sshd. |
 | `security_fail2ban_bantime` | `3600` | Ban duration in seconds. |
 | `security_fail2ban_findtime` | `600` | Window in which `maxretry` failures ban. |
@@ -91,11 +92,20 @@ whose source is outside `security_ssh_login_notify_ignore`: user, source
 address, key fingerprint. Chosen over a PAM hook because a broken PAM line can
 lock everybody out, a broken watcher cannot. A failed send is logged to the
 journal and the login is never affected (SH-E-32); there is no retry.
+A certificate login (`<TYPE>-CERT SHA256:<fp> ID <key id> (serial <n>) CA <TYPE>
+SHA256:<fp>`, any key and CA type) also reports the certificate key ID, serial and
+signing CA fingerprint (FR-39). The key ID is free text from the certificate, so the
+parser takes serial and CA from the end of the line, where sshd writes them: text in
+the key ID cannot forge them. A login with a key in
+`security_ssh_login_notify_break_glass_keys` is mailed even from an ignored source,
+with "BREAK-GLASS" in the subject, the text and the HTML badge (FR-36).
 The mail has a text part and an HTML part. The HTML comes from
 `templates/login-email-template.html.j2` (deployed to
 `/etc/ssh-login-notify/email-template.html`, same look as the `reboot_notify`
 mail) with `@@HOST@@`, `@@TIME@@`, `@@USER@@`, `@@ADDR@@`, `@@PORT@@`,
-`@@ALG@@`, `@@FINGERPRINT@@` placeholders. The user name and address come from
+`@@ALG@@`, `@@FINGERPRINT@@`, `@@KEY_ID@@`, `@@SERIAL@@`, `@@CA_ALG@@`,
+`@@CA_FINGERPRINT@@`, `@@BADGE@@`, `@@SUMMARY@@` placeholders (plain-key logins show
+"none (plain key)" and "-" in the certificate rows). The user name and address come from
 the login, so every value is control-character-stripped, length-capped and
 `html.escape`d, and substituted in a single pass (a user called `@@HOST@@`
 stays literal); the subject is stripped of control characters. If the template

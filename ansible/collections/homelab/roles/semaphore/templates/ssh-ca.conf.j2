@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+# Mounted at /etc/ssh/ssh_config.d/00-ssh-ca.conf: sorts before the image's
+# semaphore.conf (StrictHostKeyChecking no, UserKnownHostsFile /dev/null), and ssh
+# keeps the first value it reads. Ansible's own -o StrictHostKeyChecking=no is turned
+# off by ansible_host_key_checking: true in every inventory.
+# The fragment names the current key and certificate (semaphore_ssh_cert role).
+Include {{ semaphore_ssh_ca_dir }}/ssh_config
+Host *
+  StrictHostKeyChecking yes
+  UserKnownHostsFile /etc/ssh/ssh_known_hosts_ca
+  GlobalKnownHostsFile /etc/ssh/ssh_known_hosts_ca

@@ -1,0 +1,15 @@
+# {{ ansible_managed }}
+# Reloads step-ca when a provisioner is Uninitialized (FR-64). Oneshot: not in
+# hush_recovery_units.
+[Unit]
+Description=Reload step-ca when its OIDC provisioner is Uninitialized
+After={{ step_ca_unit }}
+OnFailure=notify-failure-immediate@%n.service
+
+[Service]
+Type=oneshot
+ExecStart={{ step_ca_watchdog_script_path }} --url https://127.0.0.1:{{ step_ca_port }} --root {{ step_ca_paths.root }} --unit {{ step_ca_unit }}
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+TimeoutStartSec=2min

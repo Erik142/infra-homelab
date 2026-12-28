@@ -1,0 +1,16 @@
+---
+galaxy_info:
+  role_name: ssh_certificates
+  author: Erik Wahlberger
+  description: sshd trust for step-ca SSH user certificates (principals, CA keys) and host certificates.
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: opensuse
+      versions:
+        - "all"
+  galaxy_tags:
+    - ssh
+    - security
+
+dependencies: []

@@ -1,0 +1,16 @@
+# {{ ansible_managed }}
+# Renews the SSH host certificate through step-ca (SSHPOP) when less than
+# {{ ssh_certificates_renew_before_hours }} h remain (FR-28). Oneshot: not in hush_recovery_units.
+[Unit]
+Description=Renew the SSH host certificate through step-ca
+Wants=network-online.target
+After=network-online.target
+OnFailure=notify-failure-immediate@%n.service
+
+[Service]
+Type=oneshot
+ExecStart={{ ssh_certificates_renewal_script }}
+TimeoutStartSec=5min
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes

@@ -73,3 +73,23 @@ semaphore_cookie_hash: ""
 semaphore_gotify_url: ""
 semaphore_gotify_token: ""
 semaphore_cookie_encryption: ""
+
+# --- SSH certificates (semaphore_ssh_cert role on the same host) ------------------
+# On: the container uses the short-lived certificate that semaphore_ssh_cert publishes,
+# and checks host keys strictly against the host CA keys (FR-14, FR-18). Off: the
+# Quadlet stays as it was. Rollout phase P3; restart the container before the first
+# certificate run so no ControlPersist master from before is reused.
+semaphore_ssh_ca_enabled: false
+# The issuance's output directory (semaphore_ssh_cert_output_dir), mounted read-only at
+# the same path. The semaphore_ssh_cert role owns it (tmpfiles entry, root, mode 0711);
+# this role creates it in the same state so the mount source exists.
+semaphore_ssh_ca_dir: /run/semaphore-ssh-cert
+# Host CA public keys for the @cert-authority known_hosts: active and standby (shared
+# contract). The patterns are every connection name in ssh_ca_hosts.
+semaphore_ssh_ca_host_ca_keys: >-
+  {{ [ssh_ca_host_ca_key_active | default(''), ssh_ca_host_ca_key_standby | default('')] | select | list }}
+semaphore_ssh_ca_hosts: "{{ ssh_ca_hosts | default({}) }}"
+# Retired or compromised host CA (or host) public keys, one OpenSSH public key line each.
+# Rendered as `@revoked * <type> <base64>` before the @cert-authority lines, so a host
+# certificate signed by such a key is refused even while the key is still in a trust file.
+semaphore_ssh_ca_revoked_host_ca_keys: []

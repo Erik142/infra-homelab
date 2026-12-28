@@ -1,0 +1,42 @@
+---
+# System account the container runs as (FR-51). Explicit group: on openSUSE `useradd -r`
+# would otherwise put the account in the shared `users` group.
+- name: Create the step-ca group
+  ansible.builtin.group:
+    name: "{{ step_ca_user }}"
+    gid: "{{ step_ca_account_gid }}"
+    system: true
+
+- name: Create the step-ca system account
+  ansible.builtin.user:
+    name: "{{ step_ca_user }}"
+    uid: "{{ step_ca_account_uid }}"
+    group: "{{ step_ca_user }}"
+    system: true
+    shell: /usr/sbin/nologin
+    create_home: false
+    comment: step-ca SSH certificate authority
+
+# Numeric ids for the Quadlet User=/Group= lines. fail_key false so check mode on a
+# first run (account not created yet) does not abort.
+- name: Look up the step-ca account ids
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ step_ca_user }}"
+    fail_key: false
+
+- name: Record the step-ca uid and gid
+  ansible.builtin.set_fact:
+    step_ca_uid: "{{ (ansible_facts.getent_passwd[step_ca_user] | default([], true))[1] | default(step_ca_account_uid) }}"
+    step_ca_gid: "{{ (ansible_facts.getent_passwd[step_ca_user] | default([], true))[2] | default(step_ca_account_gid) }}"
+
+- name: Verify the account is a non-root system account
+  ansible.builtin.assert:
+    that:
+      - step_ca_uid | int > 0
+      - step_ca_uid | int < 1000
+      - step_ca_gid | int > 0
+    fail_msg: >-
+      {{ step_ca_user }} must be a system account with uid and gid between 1 and 999
+      (uid {{ step_ca_uid }}, gid {{ step_ca_gid }}).
+    quiet: true

@@ -1,0 +1,651 @@
+---
+# Verify Semaphore's certificate issuance (T-09; reqs/ssh-certificates-step-ca.md
+# FR-10, 11, 13..17, NFR-01). Starts from converge_semaphore.yml: the role enabled with
+# the scenario CA (converge_ca.yml), then the semaphore role's certificate tasks. The
+# output directory is root's, 0711; only the private key belongs to uid 1001, the
+# Semaphore container user.
+#
+# Every issuance here is a real one: the issuance unit, the real CA and its Semaphore
+# template. Logins go to the scenario's sshd (trust from converge_trust.yml) as uid 1001
+# from a loopback alias inside nas' Semaphore row (172.29.30.0/24).
+#
+# The timer is stopped while the cases run, so no timer-started issuance changes the
+# output directory between a case's before and after snapshots. The last case re-applies
+# the role, which starts it again.
+- name: Verify Semaphore's certificate issuance
+  hosts: all
+  become: true
+  gather_facts: false
+  tags: [always]
+  vars:
+    s_out: /run/semaphore-ssh-cert
+    s_fragment: "{{ s_out }}/ssh_config"
+    s_unit: semaphore-ssh-cert
+    s_script: /usr/local/libexec/semaphore-ssh-cert-issue
+    s_config: /etc/semaphore-ssh-cert/issue.json
+    s_password_file: /etc/semaphore-ssh-cert/provisioner.password
+    s_dir: /root/ssh-certs-semaphore-verify
+    s_loop_dir: /run/molecule-ssh-loop
+    s_notify_log: /var/log/molecule-notify-failure.log
+    s_ca: https://127.0.0.1:9000
+    s_root: /var/lib/molecule-step-ca/certs/root_ca.crt
+    s_uid: 1001
+    s_source: 172.29.30.90
+    s_account: erikwahlberger
+    # The CA template writes the contract's Semaphore source list (FR-11).
+    s_source_address: 62.238.112.178/32,10.243.25.185/32,172.29.30.0/24
+    s_cycles: 100
+    s_semaphore_role: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/../roles/semaphore"
+    # Fragment checksum, output directory listing and the published pair's checksums.
+    # Equal output before and after a run: nothing was published or removed.
+    s_state: |
+      #!/bin/sh
+      set -eu
+      out={{ s_out }}
+      sha256sum "$out/ssh_config"
+      ls -A "$out" | sort
+      key=$(sed -n 's/^IdentityFile //p' "$out/ssh_config")
+      cert=$(sed -n 's/^CertificateFile //p' "$out/ssh_config")
+      sha256sum "$key" "$cert"
+    # Logs one line per login as uid 1001: "ok <generation>" or "fail <rc> <last ssh line>".
+    s_loop: |
+      #!/bin/sh
+      set -u
+      dir={{ s_loop_dir }}
+      while [ ! -e "$dir/stop" ]; do
+        rc=0
+        out=$(ssh -v -F "$dir/ssh_config" {{ s_account }}@127.0.0.1 true 2>&1) || rc=$?
+        if [ "$rc" -eq 0 ]; then
+          echo "ok $(printf '%s\n' "$out" | grep 'Server accepts key' | grep -o 'gen-[^/]*' | head -1)" >> "$dir/log"
+        else
+          echo "fail $rc $(printf '%s\n' "$out" | tail -1)" >> "$dir/log"
+        fi
+      done
+  tasks:
+    # ---------------------------------------------------------------- setup
+    - name: Create the verify directory
+      ansible.builtin.file:
+        path: "{{ s_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Stop the issuance timer while the cases run
+      ansible.builtin.systemd:
+        name: "{{ s_unit }}.timer"
+        state: stopped
+
+    - name: Wait for a timer-started issuance to finish
+      ansible.builtin.command: systemctl is-active {{ s_unit }}.service  # noqa: command-instead-of-module (polls the oneshot's state)
+      register: s_running
+      changed_when: false
+      failed_when: false
+      retries: 30
+      delay: 1
+      until: s_running.stdout != 'activating'
+
+    - name: Create the Semaphore container user (uid 1001, gid 0, like the image)
+      ansible.builtin.user:
+        name: molecule-semaphore
+        uid: "{{ s_uid }}"
+        group: root
+        create_home: true
+        shell: /bin/sh
+
+    - name: Read the loopback addresses
+      ansible.builtin.command: ip -4 -o addr show dev lo
+      register: s_lo
+      changed_when: false
+
+    - name: Add the Semaphore test source to the loopback interface
+      ansible.builtin.command: "ip addr add {{ s_source }}/32 dev lo"
+      when: (' ' ~ s_source ~ '/32') not in s_lo.stdout
+      changed_when: true
+
+    - name: Install the state and login loop helpers
+      ansible.builtin.copy:
+        dest: "{{ item.dest }}"
+        content: "{{ item.content }}"
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - {dest: /usr/local/bin/molecule-semaphore-state, content: "{{ s_state }}"}
+        - {dest: /usr/local/bin/molecule-semaphore-ssh-loop, content: "{{ s_loop }}"}
+      loop_control:
+        label: "{{ item.dest }}"
+
+    # ------------------------------------- test_semaphore_cert_contents (FR-10, 11)
+    - name: Run the issuance unit
+      ansible.builtin.command: systemctl start {{ s_unit }}.service  # noqa: command-instead-of-module (the oneshot's exit status is under test)
+      changed_when: false
+
+    - name: Read the published fragment
+      ansible.builtin.slurp:
+        src: "{{ s_fragment }}"
+      register: s_fragment_1
+
+    - name: Name the published pair
+      vars:
+        s_lines: "{{ (s_fragment_1.content | b64decode).splitlines() | reject('match', '^#') | list }}"
+      ansible.builtin.set_fact:
+        s_key_1: "{{ s_lines | select('match', '^IdentityFile ') | map('regex_replace', '^IdentityFile ', '') | list }}"
+        s_cert_1: "{{ s_lines | select('match', '^CertificateFile ') | map('regex_replace', '^CertificateFile ', '') | list }}"
+        s_lines_1: "{{ s_lines }}"
+
+    - name: Test_semaphore_cert_contents - the fragment names one key and its certificate in one generation
+      ansible.builtin.assert:
+        that:
+          - s_lines_1 | length == 2
+          - s_key_1 | length == 1
+          - s_cert_1 | length == 1
+          - s_key_1[0] is match('^' ~ s_out ~ '/gen-[^/]+/id_ed25519$')
+          - s_cert_1[0] == s_key_1[0] ~ '-cert.pub'
+        fail_msg: "{{ s_lines_1 }}"
+
+    - name: Inspect the published certificate and key
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          molecule-certinfo {{ s_cert_1[0] }}
+          ssh-keygen -lf {{ s_key_1[0] }} | cut -d' ' -f2
+          ssh-keygen -Lf {{ s_cert_1[0] }} | sed -n 's/^ *Public key: [^ ]* //p'
+        executable: /bin/bash
+      register: s_inspect_1
+      changed_when: false
+
+    - name: Test_semaphore_cert_contents - Ed25519 user certificate, principal and key ID semaphore, 60 min, source-address (FR-10, FR-11)
+      vars:
+        s_info: "{{ s_inspect_1.stdout_lines[0] | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - s_info.key_type == 'ssh-ed25519-cert-v01@openssh.com'
+          - s_info.type == 'user'
+          - s_info.key_id == 'semaphore'
+          - s_info.principals == ['semaphore']
+          - s_info.critical_options | list == ['source-address']
+          - s_info.critical_options['source-address'] == s_source_address
+          - s_info.valid_seconds >= 3600 - 60
+          - s_info.valid_seconds <= 3600 + 120
+          # The certificate certifies the published key (same issuance cycle).
+          - s_inspect_1.stdout_lines[1] == s_inspect_1.stdout_lines[2]
+        fail_msg: "{{ s_inspect_1.stdout_lines }}"
+
+    - name: Run the issuance unit again
+      ansible.builtin.command: systemctl start {{ s_unit }}.service  # noqa: command-instead-of-module (the oneshot's exit status is under test)
+      changed_when: false
+
+    - name: Read the fragment and the previous generation
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          sed -n 's/^IdentityFile //p' {{ s_fragment }}
+          test -f {{ s_key_1[0] }} && echo previous-kept
+        executable: /bin/bash
+      register: s_second
+      changed_when: false
+
+    - name: Test_semaphore_cert_contents - every cycle creates a new key pair; the previous one stays until it expires (FR-10, FR-15)
+      ansible.builtin.assert:
+        that:
+          - s_second.stdout_lines[0] is match('^' ~ s_out ~ '/gen-[^/]+/id_ed25519$')
+          - s_second.stdout_lines[0] != s_key_1[0]
+          - s_second.stdout_lines[1] == 'previous-kept'
+        fail_msg: "{{ s_second.stdout_lines }}"
+
+    # --------------------------------------------- test_semaphore_key_permissions (FR-14)
+    - name: Read the published files' owner and mode
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          key=$(sed -n 's/^IdentityFile //p' {{ s_fragment }})
+          stat -c '%u %g %a' {{ s_out }} "$(dirname "$key")" "$key" "$key-cert.pub" {{ s_fragment }}
+        executable: /bin/bash
+      register: s_modes
+      changed_when: false
+
+    - name: Try to read the private key as uid 1001, as another gid-0 user and as nobody
+      ansible.builtin.shell:
+        cmd: |
+          set -uo pipefail
+          key=$(sed -n 's/^IdentityFile //p' {{ s_fragment }})
+          setpriv --reuid={{ s_uid }} --regid=0 --clear-groups cat "$key" >/dev/null 2>&1; echo "uid1001=$?"
+          setpriv --reuid=1002 --regid=0 --clear-groups cat "$key" >/dev/null 2>&1; echo "uid1002gid0=$?"
+          setpriv --reuid=65534 --regid=65534 --clear-groups cat "$key" >/dev/null 2>&1; echo "nobody=$?"
+        executable: /bin/bash
+      register: s_reads
+      changed_when: false
+
+    # L2: directories root's (uid 1001 cannot plant an entry for the root script); the key
+    # alone is uid 1001's.
+    - name: Test_semaphore_key_permissions - key readable only by root and uid 1001; everything else root's (FR-14)
+      ansible.builtin.assert:
+        that:
+          # output dir, generation dir, key, certificate, fragment
+          - s_modes.stdout_lines == ['0 0 711', '0 0 711', '1001 0 400', '0 0 444', '0 0 444']
+          - s_reads.stdout_lines == ['uid1001=0', 'uid1002gid0=1', 'nobody=1']
+        fail_msg: "{{ s_modes.stdout_lines }} {{ s_reads.stdout_lines }}"
+
+    # ------------------- every certificate mount source exists (semaphore role, FR-14)
+    # The Quadlet as the semaphore role renders it (role defaults, this host's
+    # semaphore_data_dir), on and off: the Volume= lines the flag adds must have their
+    # sources after the converge, or Podman refuses to start the container. Only the
+    # role's certificate tasks run here (no Podman), so config.json and data/ are not
+    # checked; scripts/tests/test_semaphore_ssh.py checks that the role creates all.
+    - name: Render the Semaphore Quadlet with the certificate on and off
+      vars:
+        s_semaphore_defaults: "{{ lookup('ansible.builtin.file', s_semaphore_role ~ '/defaults/main.yml') | from_yaml }}"
+      ansible.builtin.set_fact:
+        s_quadlet_volumes: >-
+          {{ s_quadlet_volumes | default({}) | combine({item: lookup('ansible.builtin.template',
+               s_semaphore_role ~ '/templates/semaphore.container.j2',
+               template_vars=s_semaphore_defaults | combine({'semaphore_data_dir': semaphore_data_dir,
+                                                             'semaphore_network_subnet': '172.29.30.0/24',
+                                                             'semaphore_ssh_ca_enabled': item == 'on'}))
+             | regex_findall('(?m)^Volume=([^:]+):')}) }}
+      loop: ["on", "off"]
+
+    - name: Look for every Volume= source the certificate adds
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: "{{ s_quadlet_volumes.on | difference(s_quadlet_volumes.off) }}"
+      register: s_volume_sources
+
+    - name: Every Volume= source the certificate adds exists after the converge
+      ansible.builtin.assert:
+        that:
+          - s_volume_sources.results | length == 3
+          - s_volume_sources.results | rejectattr('stat.exists') | list | length == 0
+        fail_msg: >-
+          missing: {{ s_volume_sources.results | rejectattr('stat.exists') | map(attribute='item') | list }}
+          of {{ s_quadlet_volumes }}
+
+    # ------------------------------------------- test_semaphore_pair_never_mixed (FR-13)
+    # A login loop as uid 1001 reads the published fragment the way the Semaphore
+    # container's ssh_config drop-in does (Include), while the issuance unit publishes
+    # s_cycles new pairs. A reader that got a key and a certificate from different
+    # cycles fails authentication.
+    - name: Prepare the login loop's directory and ssh config
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          rm -rf {{ s_loop_dir }}
+          install -d -o {{ s_uid }} -g 0 -m 0700 {{ s_loop_dir }}
+          cat > {{ s_loop_dir }}/ssh_config <<'EOF'
+          Include {{ s_fragment }}
+          Host *
+            BindAddress {{ s_source }}
+            BatchMode yes
+            IdentitiesOnly yes
+            IdentityAgent none
+            PasswordAuthentication no
+            StrictHostKeyChecking no
+            UserKnownHostsFile /dev/null
+            ConnectTimeout 10
+          EOF
+          chown {{ s_uid }}:0 {{ s_loop_dir }}/ssh_config
+          chmod 0600 {{ s_loop_dir }}/ssh_config
+        executable: /bin/bash
+      changed_when: false
+
+    - name: Start the login loop as uid 1001
+      ansible.builtin.command: >-
+        systemd-run --unit=molecule-ssh-loop --uid={{ s_uid }} --gid=0
+        --setenv=HOME=/home/molecule-semaphore /usr/local/bin/molecule-semaphore-ssh-loop
+      changed_when: false
+
+    - name: Wait for the first login
+      ansible.builtin.command: "cat {{ s_loop_dir }}/log"
+      register: s_first_login
+      changed_when: false
+      failed_when: false
+      retries: 30
+      delay: 1
+      until: s_first_login.stdout_lines | length > 0
+
+    - name: Run the issuance cycles while the loop logs in
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          # reset-failed also clears systemd's start rate limit (5 starts in 10 s), which
+          # the timer (one start per 15 min) never reaches.
+          for i in $(seq {{ s_cycles }}); do
+            systemctl reset-failed {{ s_unit }}.service
+            systemctl start {{ s_unit }}.service
+          done
+          echo done
+        executable: /bin/bash
+      register: s_cycles_run
+      changed_when: false
+
+    - name: Stop the login loop
+      ansible.builtin.file:
+        path: "{{ s_loop_dir }}/stop"
+        state: touch
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Wait until the loop has ended
+      ansible.builtin.command: systemctl is-active molecule-ssh-loop.service  # noqa: command-instead-of-module (polls the transient unit)
+      register: s_loop_state
+      changed_when: false
+      failed_when: false
+      retries: 30
+      delay: 1
+      until: s_loop_state.stdout != 'active'
+
+    - name: Read the loop's log
+      ansible.builtin.command: "cat {{ s_loop_dir }}/log"
+      register: s_loop_log
+      changed_when: false
+
+    - name: Test_semaphore_pair_never_mixed - no login failed while 100 pairs were published (FR-13)
+      vars:
+        s_ok: "{{ s_loop_log.stdout_lines | select('match', '^ok gen-') | list }}"
+        s_fail: "{{ s_loop_log.stdout_lines | reject('match', '^ok gen-') | list }}"
+      ansible.builtin.assert:
+        that:
+          - s_cycles_run.stdout == 'done'
+          - s_fail | length == 0
+          - s_ok | length >= s_cycles
+          # The logins spanned many publications, not one pair the whole time.
+          - s_ok | unique | length >= 20
+        fail_msg: >-
+          ok={{ s_ok | length }} distinct={{ s_ok | unique | length }}
+          failures={{ s_fail[:5] }}
+
+    # ------------------------------------------- test_expired_semaphore_key_deleted (FR-15)
+    - name: Create a throwaway CA and key for hand-made generations
+      ansible.builtin.command:
+        argv: [ssh-keygen, -q, -t, ed25519, -N, "", -C, "{{ item }}", -f, "{{ s_dir }}/{{ item }}"]
+        creates: "{{ s_dir }}/{{ item }}"
+      loop: [old_ca, old_key]
+
+    - name: Plant an expired, a still valid and a broken generation, and a leftover build directory
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          plant() { # name validity
+            d={{ s_out }}/gen-20200101T000000Z-$1
+            rm -rf "$d"; mkdir "$d"
+            cp {{ s_dir }}/old_key "$d/id_ed25519"
+            cp {{ s_dir }}/old_key.pub "$d/id_ed25519.pub"
+            ssh-keygen -q -s {{ s_dir }}/old_ca -I semaphore -n semaphore -V "$2" "$d/id_ed25519.pub"
+          }
+          plant expired 20200101:20200102
+          plant valid -5m:+1h
+          rm -rf {{ s_out }}/gen-20200101T000000Z-broken {{ s_out }}/.tmp-gen-stale
+          mkdir {{ s_out }}/gen-20200101T000000Z-broken {{ s_out }}/.tmp-gen-stale
+          cp {{ s_dir }}/old_key {{ s_out }}/gen-20200101T000000Z-broken/id_ed25519
+          cp {{ s_dir }}/old_key {{ s_out }}/.tmp-gen-stale/id_ed25519
+        executable: /bin/bash
+      changed_when: false
+
+    - name: Run the issuance unit
+      ansible.builtin.command: systemctl start {{ s_unit }}.service  # noqa: command-instead-of-module (the oneshot's exit status is under test)
+      changed_when: false
+
+    - name: Look for the planted generations
+      ansible.builtin.shell:
+        cmd: |
+          for n in gen-20200101T000000Z-expired gen-20200101T000000Z-valid gen-20200101T000000Z-broken .tmp-gen-stale; do
+            if [ -e {{ s_out }}/$n ]; then echo "$n present"; else echo "$n absent"; fi
+          done
+        executable: /bin/bash
+      register: s_planted
+      changed_when: false
+
+    - name: Test_expired_semaphore_key_deleted - expired and unreadable generations and leftovers are gone, valid ones stay (FR-15)
+      ansible.builtin.assert:
+        that:
+          - s_planted.stdout_lines == ['gen-20200101T000000Z-expired absent', 'gen-20200101T000000Z-valid present',
+                                       'gen-20200101T000000Z-broken absent', '.tmp-gen-stale absent']
+        fail_msg: "{{ s_planted.stdout_lines }}"
+
+    - name: Remove the planted valid generation
+      ansible.builtin.file:
+        path: "{{ s_out }}/gen-20200101T000000Z-valid"
+        state: absent
+
+    # --------------------------------- test_issuance_failure_keeps_previous_pair (FR-16)
+    - name: Read the issuance unit's failure hook
+      ansible.builtin.systemd_service:
+        name: "{{ s_unit }}.service"
+      register: s_service
+
+    - name: Count the failure notifications of the issuance unit
+      ansible.builtin.shell:
+        cmd: "grep -c '^immediate {{ s_unit }}.service$' {{ s_notify_log }} || true"
+      register: s_notified_before
+      changed_when: false
+
+    - name: Record the state, then stop the CA
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          molecule-semaphore-state
+          systemctl stop step-ca.service
+        executable: /bin/bash
+      register: s_before_fail
+      changed_when: false
+
+    - name: Run the issuance unit with the CA down
+      ansible.builtin.command: systemctl start {{ s_unit }}.service  # noqa: command-instead-of-module (the oneshot's exit status is under test)
+      register: s_run_fail
+      changed_when: false
+      failed_when: false
+
+    - name: Wait for the failure notification
+      ansible.builtin.shell:
+        cmd: "grep -c '^immediate {{ s_unit }}.service$' {{ s_notify_log }} || true"
+      register: s_notified_after
+      changed_when: false
+      retries: 20
+      delay: 1
+      until: s_notified_after.stdout | int > s_notified_before.stdout | int
+
+    - name: Record the state after the failed run
+      ansible.builtin.command: molecule-semaphore-state
+      register: s_after_fail
+      changed_when: false
+
+    - name: Start the CA again
+      ansible.builtin.systemd:
+        name: step-ca.service
+        state: started
+
+    - name: Wait until the CA answers
+      ansible.builtin.uri:
+        url: "{{ s_ca }}/health"
+        ca_path: "{{ s_root }}"
+      register: s_health
+      retries: 30
+      delay: 1
+      until: s_health.status | default(0) == 200
+
+    - name: Test_issuance_failure_keeps_previous_pair - the unit failed, notify-failure ran, the pair is unchanged (FR-16)
+      ansible.builtin.assert:
+        that:
+          - s_run_fail.rc != 0
+          - s_service.status.OnFailure == 'notify-failure-immediate@' ~ s_unit ~ '.service.service'
+          - s_notified_after.stdout | int == s_notified_before.stdout | int + 1
+          - s_after_fail.stdout == s_before_fail.stdout
+        fail_msg: "rc={{ s_run_fail.rc }} {{ s_before_fail.stdout_lines[:3] }} {{ s_after_fail.stdout_lines[:3] }}"
+
+    - name: Clear the failed state
+      ansible.builtin.command: systemctl reset-failed {{ s_unit }}.service  # noqa: command-instead-of-module (no module resets a failed unit)
+      changed_when: false
+
+    # ------------------------------------- the issued source-address is checked (FR-11)
+    # The plan's publication check: a certificate whose source-address differs from the
+    # role's source list input is not published.
+    - name: Write an issuance config that expects another source list
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          python3 -I -c 'import json,sys; c=json.load(open(sys.argv[1])); c["sources"]=["10.99.0.0/16"]; json.dump(c, open(sys.argv[2], "w"))' \
+            {{ s_config }} {{ s_dir }}/wrong-sources.json
+          molecule-semaphore-state
+        executable: /bin/bash
+      register: s_before_wrong
+      changed_when: false
+
+    - name: Run the issuance with the wrong expectation
+      ansible.builtin.command:
+        argv: [python3, -I, "{{ s_script }}", "{{ s_dir }}/wrong-sources.json"]
+      register: s_run_wrong
+      changed_when: false
+      failed_when: false
+
+    - name: Record the state after the refused certificate
+      ansible.builtin.command: molecule-semaphore-state
+      register: s_after_wrong
+      changed_when: false
+
+    - name: A certificate with another source-address is refused and not published (FR-11)
+      ansible.builtin.assert:
+        that:
+          - s_run_wrong.rc != 0
+          - s_run_wrong.stderr is search('source-address')
+          - s_after_wrong.stdout == s_before_wrong.stdout
+        fail_msg: "rc={{ s_run_wrong.rc }} stderr={{ s_run_wrong.stderr }}"
+
+    # ------------------------------------------------- disabled: issuance removed
+    - name: Read the scenario CA's root fingerprint and the Semaphore provisioner password
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /root/ssh-certs-ceremony/public/root_ca.fingerprint
+        - /root/ssh-certs-ceremony/vault-ops/semaphore_provisioner.password
+      register: s_inputs
+      no_log: true
+
+    - name: Record the published generations before the rollback
+      ansible.builtin.find:
+        paths: "{{ s_out }}"
+        patterns: "gen-*"
+        file_type: directory
+      register: s_gens_before_disable
+
+    - name: Apply the role disabled
+      ansible.builtin.include_role:
+        name: wahlberger.homelab.semaphore_ssh_cert
+      vars:
+        semaphore_ssh_cert_enabled: false
+
+    - name: Look for the issuance's files and units
+      ansible.builtin.shell:
+        cmd: |
+          for f in /etc/systemd/system/{{ s_unit }}.service /etc/systemd/system/{{ s_unit }}.timer \
+                   {{ s_script }} /etc/semaphore-ssh-cert /etc/tmpfiles.d/semaphore-ssh-cert.conf {{ s_out }}; do
+            if [ -e "$f" ]; then echo "present $f"; else echo "absent $f"; fi
+          done
+          systemctl is-active {{ s_unit }}.timer || true
+        executable: /bin/bash
+      register: s_disabled
+      changed_when: false
+
+    - name: Disabled - units, script, config, password and every published key are gone (P3 rollback)
+      ansible.builtin.assert:
+        that:
+          - s_gens_before_disable.matched > 0
+          - s_disabled.stdout_lines == [
+              'absent /etc/systemd/system/' ~ s_unit ~ '.service',
+              'absent /etc/systemd/system/' ~ s_unit ~ '.timer',
+              'absent ' ~ s_script,
+              'absent /etc/semaphore-ssh-cert',
+              'absent /etc/tmpfiles.d/semaphore-ssh-cert.conf',
+              'absent ' ~ s_out,
+              'inactive']
+        fail_msg: "{{ s_disabled.stdout_lines }}"
+
+    - name: Apply the role enabled again (restores the converged state, starts the timer)
+      ansible.builtin.include_role:
+        name: wahlberger.homelab.semaphore_ssh_cert
+      vars:
+        semaphore_ssh_cert_enabled: true
+        semaphore_ssh_cert_ca_url: "{{ s_ca }}"
+        semaphore_ssh_cert_ca_fingerprint: "{{ s_inputs.results[0].content | b64decode | trim }}"
+        semaphore_ssh_cert_provisioner_password: "{{ s_inputs.results[1].content | b64decode | trim }}"
+
+    # The re-started timer runs at once into the directory the role just created.
+    - name: Wait for the re-enabled issuance to publish
+      ansible.builtin.find:
+        paths: "{{ s_out }}"
+        patterns: "gen-*"
+        file_type: directory
+      register: s_gens_reenabled
+      retries: 60
+      delay: 1
+      until: s_gens_reenabled.matched > 0
+
+    # The semaphore role's own rollback branch (semaphore_ssh_ca_enabled false) also
+    # removes the published keys, not only its drop-in and known_hosts.
+    - name: Apply the semaphore role's certificate tasks disabled
+      ansible.builtin.include_role:
+        name: wahlberger.homelab.semaphore
+        tasks_from: ssh_ca
+      vars:
+        semaphore_ssh_ca_enabled: false
+
+    - name: Look for the semaphore role's certificate files and the published keys
+      ansible.builtin.shell:
+        cmd: |
+          for f in {{ semaphore_data_dir }}/ssh {{ s_out }}; do
+            if [ -e "$f" ]; then echo "present $f"; else echo "absent $f"; fi
+          done
+        executable: /bin/bash
+      register: s_semaphore_disabled
+      changed_when: false
+
+    - name: Semaphore disabled - drop-in, known_hosts and every published key are gone
+      ansible.builtin.assert:
+        that:
+          - s_semaphore_disabled.stdout_lines == ['absent ' ~ semaphore_data_dir ~ '/ssh', 'absent ' ~ s_out]
+        fail_msg: "{{ s_semaphore_disabled.stdout_lines }}"
+
+    - name: Apply the semaphore role's certificate tasks enabled again
+      ansible.builtin.include_role:
+        name: wahlberger.homelab.semaphore
+        tasks_from: ssh_ca
+      vars:
+        semaphore_ssh_ca_enabled: true
+
+    - name: Publish a pair into the recreated output directory
+      ansible.builtin.command: systemctl start {{ s_unit }}.service  # noqa: command-instead-of-module (the oneshot's exit status is under test)
+      changed_when: false
+
+    - name: Look for the published fragment and the drop-in
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ s_fragment }}"
+        - "{{ semaphore_data_dir }}/ssh/00-ssh-ca.conf"
+      register: s_restored
+
+    - name: The re-enabled state publishes again and has the drop-in
+      ansible.builtin.assert:
+        that: s_restored.results | rejectattr('stat.exists') | list | length == 0
+        fail_msg: "{{ s_restored.results | rejectattr('stat.exists') | map(attribute='item') | list }}"
+
+    - name: Read the timer after the re-apply
+      ansible.builtin.systemd_service:
+        name: "{{ s_unit }}.timer"
+      register: s_timer
+
+    # One TimersMonotonic line per trigger; the systemd module's status keeps only the last.
+    - name: Read the timer's triggers
+      ansible.builtin.command: systemctl show {{ s_unit }}.timer -p TimersMonotonic  # noqa: command-instead-of-module (see above)
+      register: s_triggers
+      changed_when: false
+
+    - name: The timer is enabled and active again; runs at start and every 15 min (FR-10)
+      ansible.builtin.assert:
+        that:
+          - s_timer.status.ActiveState == 'active'
+          - s_timer.status.UnitFileState == 'enabled'
+          - s_triggers.stdout is search('OnActiveUSec=0 ;')
+          - s_triggers.stdout is search('OnUnitActiveUSec=15min ;')
+        fail_msg: "{{ s_timer.status.ActiveState }} {{ s_timer.status.UnitFileState }} {{ s_triggers.stdout_lines }}"

@@ -1,0 +1,5 @@
+# {{ ansible_managed }}
+# The issuance's output directory (semaphore_ssh_cert role), on tmpfs, recreated at every
+# boot before the timer and the Semaphore container start. Root-owned 0711: the container
+# user (uid 1001) can reach its key by path but cannot create or replace any entry.
+d {{ semaphore_ssh_cert_output_dir }} 0711 root root -

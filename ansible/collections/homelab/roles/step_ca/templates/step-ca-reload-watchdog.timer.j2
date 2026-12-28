@@ -1,0 +1,10 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Check step-ca's provisioners every few minutes (FR-64)
+
+[Timer]
+OnCalendar={{ step_ca_watchdog_on_calendar }}
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

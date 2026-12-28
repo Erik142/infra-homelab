@@ -1,0 +1,92 @@
+---
+# Rollback when certificate trust is disabled (FR-35): sshd returns to key-only login.
+#
+# Order: the renewal timer stops first (a renewal would write the certificate again).
+# Then the drop-in goes and sshd is reloaded before any file it names is
+# removed. A running sshd keeps its configuration until the reload, and a RevokedKeys
+# file it cannot open refuses every public key login. The reload also runs when the
+# drop-in is already gone but files are left (a run that stopped half-way), so a later
+# run never removes files a running sshd may still read. On a host that never had trust,
+# nothing exists and nothing happens.
+- name: Refuse rollback paths that would remove more than the role's files
+  ansible.builtin.assert:
+    that:
+      - ([ssh_certificates_dropin] + ssh_certificates_rollback_paths) | reject('match', '^/etc/ssh/[^/]') | list | length == 0
+      - ssh_certificates_rollback_paths | select('match', '^/etc/ssh/sshd_config(\\.d)?/?\\Z') | list | length == 0
+    fail_msg: >-
+      Every path the rollback removes must be a file or directory below /etc/ssh (and not
+      sshd_config or sshd_config.d): {{ [ssh_certificates_dropin] + ssh_certificates_rollback_paths }}.
+      Nothing was changed.
+    quiet: true
+
+# The renewal stops first: a renewal running later would write the certificate again,
+# and one running while the files go would fail and send a failure mail.
+- name: Look for the host certificate renewal timer
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/{{ ssh_certificates_renewal_unit }}.timer"
+  register: ssh_certificates_rollback_timer
+
+- name: Stop the host certificate renewal timer
+  ansible.builtin.systemd:
+    name: "{{ ssh_certificates_renewal_unit }}.timer"
+    state: stopped
+    enabled: false
+  when: ssh_certificates_rollback_timer.stat.exists
+
+- name: Stop the host certificate renewal service
+  ansible.builtin.systemd:
+    name: "{{ ssh_certificates_renewal_unit }}.service"
+    state: stopped
+  when: ssh_certificates_rollback_timer.stat.exists
+
+- name: Remove the certificate drop-in
+  ansible.builtin.file:
+    path: "{{ ssh_certificates_dropin }}"
+    state: absent
+  register: ssh_certificates_rollback_dropin
+
+- name: Look for the certificate trust files
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: "{{ ssh_certificates_rollback_paths }}"
+  register: ssh_certificates_rollback_files
+
+- name: Decide whether sshd must be reloaded first
+  ansible.builtin.set_fact:
+    ssh_certificates_rollback_reload: >-
+      {{ ssh_certificates_rollback_dropin is changed
+         or ssh_certificates_rollback_files.results | selectattr('stat.exists') | list | length > 0 }}
+
+# A failure here stops the run with every file in place, so the running sshd keeps
+# working with its current configuration.
+- name: Check the sshd configuration without the drop-in
+  ansible.builtin.command: /usr/sbin/sshd -t
+  check_mode: false
+  changed_when: false
+  when: ssh_certificates_rollback_reload | bool
+
+- name: Reload sshd before removing the files it may still read
+  ansible.builtin.systemd:
+    name: sshd
+    state: reloaded
+  when:
+    - ssh_certificates_rollback_reload | bool
+    - not ansible_check_mode
+
+- name: Remove the CA keys, principals, KRL, host certificate and CA root
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ ssh_certificates_rollback_paths }}"
+
+- name: Remove the renewal units and script
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ ssh_certificates_renewal_files }}"
+  register: ssh_certificates_rollback_units
+
+- name: Unload the removed renewal units
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: ssh_certificates_rollback_units is changed and not ansible_check_mode  # noqa: no-handler

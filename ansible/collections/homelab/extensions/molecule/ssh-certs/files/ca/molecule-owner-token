@@ -1,0 +1,15 @@
+#!/bin/sh
+# Mint an OIDC ID token from the scenario's fake issuer (ssh-certs, converge_ca.yml).
+# Usage: molecule-owner-token [sub] [email_verified] [email] [aud]
+# Defaults: the owner's subject, true, the owner's email, the step-ca client ID.
+set -eu
+dir=/var/lib/molecule-oidc
+. "$dir/issuer.env"
+sub=${1:-$OWNER_SUB}
+verified=${2:-true}
+email=${3:-$OWNER_EMAIL}
+aud=${4:-$CLIENT_ID}
+now=$(date +%s)
+printf '{"email":"%s","email_verified":%s}' "$email" "$verified" |
+	step crypto jwt sign --key "$dir/sig.key.json" --iss "$ISSUER" --aud "$aud" --sub "$sub" \
+		--nbf "$((now - 30))" --exp "$((now + 600))"

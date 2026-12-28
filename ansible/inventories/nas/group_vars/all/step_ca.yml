@@ -1,0 +1,81 @@
+---
+# step-ca, the SSH certificate authority (step_ca role; reqs/ssh-certificates-step-ca.md).
+# The CA URL, root fingerprint, active SSH CA public keys, principals and source lists
+# come from the shared contract (ssh_ca.yml in this directory). Port and allowed
+# sources: vars.yml (firewall section).
+#
+# Rollout phase P1 turns this on, after the key ceremony (P0) filled every value below.
+# While enabled, an empty value fails the run before any change, naming the variable.
+# Applied from the workstation only: Semaphore's nas template skips the step_ca tag.
+step_ca_enabled: false
+
+# --- Key ceremony output (scripts/ssh-ca-ceremony.py) -------------------------------
+# public/root_ca.crt and public/intermediate_ca.crt (PEM, block scalars).
+step_ca_root_certificate: |
+  -----BEGIN CERTIFICATE-----
+  MIIBwjCCAUigAwIBAgIQA7gaiebDDgqZIZG1ToA8qzAKBggqhkjOPQQDAzAhMR8w
+  HQYDVQQDExZob21lbGFiIFNTSCBDQSBSb290IENBMB4XDTI2MTIyMjA3NDcwNFoX
+  DTQ2MTIxNzA3NDcwNFowITEfMB0GA1UEAxMWaG9tZWxhYiBTU0ggQ0EgUm9vdCBD
+  QTB2MBAGByqGSM49AgEGBSuBBAAiA2IABPOAfkDCXF5g7OgzSOycktGO6Q8Y/qhk
+  0wRvU2qiwl3jAU57APie+Q5Fi8Uk+bbcF2VFhbMCC/poAweR8vJ1xwT/b8WIxTX/
+  9SCzASEoI7LH1oOyaSVcbT/ngMGdKNbAFaNFMEMwDgYDVR0PAQH/BAQDAgEGMBIG
+  A1UdEwEB/wQIMAYBAf8CAQEwHQYDVR0OBBYEFMyMcd2EAnOv8H3pB0qxRkCWD+30
+  MAoGCCqGSM49BAMDA2gAMGUCMDNyfBKa3BE/vK9FCLkWBgdtlt0SOPv9x06yrQS7
+  vTN6IT0dwx47BW4RaQOwGH7mvQIxAMuFzJknqLFY7/+wUgrdVYuNOQy3dkZ852cQ
+  YvQpEk/sCgtNyPIZWRYrj8mapKVhAA==
+  -----END CERTIFICATE-----
+step_ca_intermediate_certificate: |
+  -----BEGIN CERTIFICATE-----
+  MIIBzzCCAVWgAwIBAgIRAJra2dLb7SIyrKlS3uaLwWUwCgYIKoZIzj0EAwMwITEf
+  MB0GA1UEAxMWaG9tZWxhYiBTU0ggQ0EgUm9vdCBDQTAeFw0yNjEyMjIwNzQ3MDRa
+  Fw0zNjEyMTkwNzQ3MDRaMCkxJzAlBgNVBAMTHmhvbWVsYWIgU1NIIENBIEludGVy
+  bWVkaWF0ZSBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABEJIbyLP2WRN4/iE
+  rgnbq7Tt3yooZQmay1uKa9K8esbZdW9BfXf3mM3tIeObX4h+dUrDwA4lZPehL7tk
+  ALyfeIajZjBkMA4GA1UdDwEB/wQEAwIBBjASBgNVHRMBAf8ECDAGAQH/AgEAMB0G
+  A1UdDgQWBBRpbt8S+N7YCUuoTGGlVo5fy5vTBjAfBgNVHSMEGDAWgBTMjHHdhAJz
+  r/B96QdKsUZAlg/t9DAKBggqhkjOPQQDAwNoADBlAjAuwj3UHKMaDu383dy5QyeQ
+  gO7BkWYzv5LE0S3Fqx2LrwbYJmd7YXRyJQGVyZuSnqQCMQD4he434DxsEviVC0es
+  0MQDxDLUQX91ceCd1K+ZkNJMS5H+B/gv0+eQ590qhA0OpkU=
+  -----END CERTIFICATE-----
+# vault-nas/: the encrypted intermediate and active SSH CA keys and their passwords.
+# The vault_step_ca_* values live in inventories/nas/ca_vault.yml (vault id "ca", not held
+# by Semaphore), so a stolen ops Vault password cannot decrypt the CA keys.
+step_ca_secrets_file: "{{ inventory_dir }}/ca_vault.yml"
+step_ca_intermediate_key: "{{ vault_step_ca_intermediate_key | default('') }}"
+step_ca_intermediate_password: "{{ vault_step_ca_intermediate_password | default('') }}"
+step_ca_ssh_user_ca_key: "{{ vault_step_ca_ssh_user_ca_key | default('') }}"
+step_ca_ssh_user_ca_password: "{{ vault_step_ca_ssh_user_ca_password | default('') }}"
+step_ca_ssh_host_ca_key: "{{ vault_step_ca_ssh_host_ca_key | default('') }}"
+step_ca_ssh_host_ca_password: "{{ vault_step_ca_ssh_host_ca_password | default('') }}"
+# public/semaphore_provisioner.pub.json (paste the JSON object as is) and .key.jwe.
+# Their passwords are not on nas: Semaphore's is in the ops Vault (BR-09), the host
+# bootstrap one in 1Password only (FR-57).
+step_ca_semaphore_provisioner_key:
+  use: "sig"
+  kty: "EC"
+  kid: "evhGqCsV4_jECBSnU62OmAHNapZPvZsNEckmEqOA5Ok"
+  crv: "P-256"
+  alg: "ES256"
+  x: "4YvI_mRgAl6QY4DBZuXxXAsK09aUl0jdqbNB3tzp8ck"
+  y: "8ybNpPiyBbQGQ1_k6DHVCfPizQA0cLcV38ilbTIO7yU"
+step_ca_semaphore_provisioner_encrypted_key: "eyJhbGciOiJQQkVTMi1IUzI1NitBMTI4S1ciLCJjdHkiOiJqd2sranNvbiIsImVuYyI6IkEyNTZHQ00iLCJwMmMiOjYwMDAwMCwicDJzIjoiTU83a1ZXSTFqOUVXa2NESTJjd1psdyJ9.OCAH2rQs_1id3gL0svdwul-etKP8C0lrtA3W4EGdV4u7wDA1qFSb1Q.LZZCx44sIPXLQDHg.rjhETpMvOuNd3y8cqtRYL-c0ccfOcwkHmT1b6wi6q3Yc2j9O8rvefRnAPfJNTWehNvwVBZSJ-bt6fErjSZ7Z7p9BmZIw6mpGbwIKS9MOtdkDSJEdr1wAW-XsIIBAsn-ldNc42x6Afpp4GDo8nWNtvSQ6Qih40XNnfQRWDn6gJxQhBUVmxD9pyICorCsQzDNiLHFF30-i4GNyiP-HiC43yQzkMtg5Lfx69ODn2eSXlOMnqBYKRklalorwgVW9g-0oDBDY41UxQyRqmtHSGX0efjH-03WkAyOhSoUeV2mQ51wAuU9O5Y79xC3VJvt2r0CXDjuL42UCPm4Ur4Zg1Aw.QnPAx87_gaqtaYTWjRQ6vw"
+# public/host_bootstrap_provisioner.pub.json and .key.jwe.
+step_ca_host_bootstrap_provisioner_key:
+  use: "sig"
+  kty: "EC"
+  kid: "xKTjrxrX3_pG3CFlAHw3E4Te0utPDiwlESQa_hDnmMw"
+  crv: "P-256"
+  alg: "ES256"
+  x: "CTV-7k7SnAUd12oYzfVm1_iKqS-rMdx5VGonwKGf-ZA"
+  y: "raeTZExDegMDl1Hr5CrjK_VomfZr1UDlkeo1R-0qjj8"
+step_ca_host_bootstrap_provisioner_encrypted_key: "eyJhbGciOiJQQkVTMi1IUzI1NitBMTI4S1ciLCJjdHkiOiJqd2sranNvbiIsImVuYyI6IkEyNTZHQ00iLCJwMmMiOjYwMDAwMCwicDJzIjoicHBDRFpYclNVUVZjSUdKOWozd01RQSJ9.hNY3H9nJJH_3RlaYo11-pXDsBU2DLAREAOXaidK-ZewrOVn8sb-P6g.aKbQMPfxSTx62ibe.M565BEQ79ijSvoCAmnrojXVreXl4bXKzxt0QkQ6ZK5K9up0ysdNRC88U3-DcbS8Q1wJnEepAzAY2x6QBbL0aIssSnqLvZxi8N6BVO84mIsAEZrNftKpuuBylZ5hoteI3ddBWDKqapIHfYh8UUboZbMmQmrfti3iUv53WJCmFnmYjUE5Ijxbn8gqkDs3qP_9xvbLwEL4KIIz3bM_YMhkA7UYd4XBL9vjcdpr8Y1f9KLzMkzViONQAj2rrcVDSf45j-bh0A_qSj3km_mFUkrRHSznSiKS8MnBQy7_j4-EPEYvd4FtZ6kBhNP0PvamYN9_kcwlhuYUS1_eh4xvOSmE.TXuZjsqV84JR1To-ujuXjg"
+
+# --- Owner login through Pocket ID (edge) -----------------------------------------
+# Pocket ID client "step-ca": callback URL http://127.0.0.1:10000, restricted to the
+# owner's group (A3). Created in Pocket ID's UI (runbook).
+step_ca_oidc_configuration_endpoint: "https://id.wahlberger.dev/.well-known/openid-configuration"
+step_ca_oidc_client_id: ""
+step_ca_oidc_client_secret: "{{ vault_step_ca_oidc_client_secret | default('') }}"
+# The owner's Pocket ID subject (`sub` claim) and email (certificate key ID).
+step_ca_owner_subject: ""
+step_ca_owner_email: ""

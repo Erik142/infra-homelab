@@ -1,0 +1,72 @@
+---
+# Semaphore's certificate issuance (T-09), enabled against the scenario CA of
+# converge_ca.yml, then the semaphore role's certificate tasks, in the ops playbook's
+# order (semaphore_ssh_cert before semaphore). The role takes only its own inputs
+# (FR-17); the source list comes from the shared contract through the role default.
+#
+# Test inputs:
+#  - CA URL: the scenario CA on loopback (the contract names nas' real address),
+#  - root fingerprint and Semaphore provisioner password: the scenario's ceremony output
+#    (on ops the password comes from ops' Vault).
+# Nothing creates the output directory up front: the issuance role must create it before
+# its timer's first run (which starts at once), or that run fails and mails.
+#
+# The semaphore role runs only its certificate tasks (tasks_from: ssh_ca): the rest needs
+# Podman. Its restart handler restarts the stand-in unit from prepare.yml.
+- name: Converge Semaphore's certificate issuance
+  hosts: all
+  become: true
+  gather_facts: false
+  tags: [semaphore_ssh_cert]
+  pre_tasks:
+    - name: Read the scenario CA's root fingerprint and the Semaphore provisioner password
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /root/ssh-certs-ceremony/public/root_ca.fingerprint
+        - /root/ssh-certs-ceremony/vault-ops/semaphore_provisioner.password
+      register: ssh_certs_semaphore_inputs
+      no_log: true
+
+    - name: Set the issuance inputs
+      ansible.builtin.set_fact:
+        semaphore_ssh_cert_enabled: true
+        semaphore_ssh_cert_ca_url: https://127.0.0.1:9000
+        semaphore_ssh_cert_ca_fingerprint: "{{ ssh_certs_semaphore_inputs.results[0].content | b64decode | trim }}"
+        semaphore_ssh_cert_provisioner_password: "{{ ssh_certs_semaphore_inputs.results[1].content | b64decode | trim }}"
+      no_log: true
+  roles:
+    - role: wahlberger.homelab.semaphore_ssh_cert
+  tasks:
+    # The timer starts the first run at once (OnActiveSec=0). Before the issuance role
+    # created its output directory itself, that run failed with 226/NAMESPACE. systemctl
+    # show: the systemd module does not return ExecMainStartTimestampMonotonic.
+    - name: Wait for the issuance's first run to end
+      ansible.builtin.command:  # noqa: command-instead-of-module
+        cmd: systemctl show semaphore-ssh-cert.service -p ExecMainStartTimestampMonotonic,ActiveState,Result
+      register: ssh_certs_first_run
+      changed_when: false
+      retries: 60
+      delay: 1
+      until: >-
+        ssh_certs_first_run.stdout is search('ExecMainStartTimestampMonotonic=[1-9]')
+        and ssh_certs_first_run.stdout is search('ActiveState=(inactive|failed)')
+
+    - name: Look for the published fragment
+      ansible.builtin.stat:
+        path: /run/semaphore-ssh-cert/ssh_config
+      register: ssh_certs_first_fragment
+
+    - name: The first run, in the playbook's order with no pre-created directory, published a pair
+      ansible.builtin.assert:
+        that:
+          - ssh_certs_first_run.stdout is search('Result=success')
+          - ssh_certs_first_fragment.stat.exists
+        fail_msg: "{{ ssh_certs_first_run.stdout_lines }}"
+
+    - name: Set up the Semaphore container's side of the certificate (semaphore role)
+      ansible.builtin.import_role:
+        name: wahlberger.homelab.semaphore
+        tasks_from: ssh_ca
+      vars:
+        semaphore_ssh_ca_enabled: true

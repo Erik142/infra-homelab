@@ -1,0 +1,108 @@
+---
+# Every check comes before the first change. Messages name variables, never values.
+- name: Fail when an issuance input is empty or malformed
+  vars:
+    semaphore_ssh_cert_bad_inputs: >-
+      {{ (['semaphore_ssh_cert_ca_url'] if semaphore_ssh_cert_ca_url is not match('https://[^/\s]+(/\S*)?$') else [])
+         + (['semaphore_ssh_cert_ca_fingerprint'] if semaphore_ssh_cert_ca_fingerprint is not match('[0-9a-f]{64}$') else [])
+         + (['semaphore_ssh_cert_provisioner'] if semaphore_ssh_cert_provisioner is not match('[A-Za-z0-9._-]+$') else [])
+         + (['semaphore_ssh_cert_provisioner_password'] if semaphore_ssh_cert_provisioner_password | trim | length == 0 else [])
+         + (['semaphore_ssh_cert_output_dir'] if semaphore_ssh_cert_output_dir is not match('/[^\s]*[^/\s]$') else [])
+         + (['semaphore_ssh_cert_source_list'] if semaphore_ssh_cert_source_list | length == 0
+            or semaphore_ssh_cert_source_list is string else []) }}
+  ansible.builtin.assert:
+    that: semaphore_ssh_cert_bad_inputs | length == 0
+    fail_msg: >-
+      semaphore_ssh_cert_enabled is true, but these inputs are empty or malformed:
+      {{ semaphore_ssh_cert_bad_inputs | join(', ') }}. CA URL https://, fingerprint 64
+      lowercase hex digits, password from the Semaphore host's Vault, output directory an
+      absolute path, source list non-empty. See roles/semaphore_ssh_cert/README.md.
+      Nothing was changed.
+    quiet: true
+
+- name: Install the step CLI
+  community.general.zypper:
+    name: step-cli
+    state: present
+
+- name: Create the root-only config directory
+  ansible.builtin.file:
+    path: "{{ semaphore_ssh_cert_config_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+# The output directory belongs to this role: the timer's first run (right after the start
+# below, and at every boot) needs it. tmpfs, so a tmpfiles entry recreates it at boot,
+# before the timer and the Semaphore container start. Root-owned 0711: the container user
+# reaches its key by path, but cannot create or replace an entry the root script writes.
+- name: Recreate the output directory at every boot
+  ansible.builtin.template:
+    src: semaphore-ssh-cert.tmpfiles.j2
+    dest: "{{ semaphore_ssh_cert_tmpfiles }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Create the output directory
+  ansible.builtin.file:
+    path: "{{ semaphore_ssh_cert_output_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0711"
+
+- name: Write the provisioner password
+  ansible.builtin.copy:
+    content: "{{ semaphore_ssh_cert_provisioner_password | trim }}\n"
+    dest: "{{ semaphore_ssh_cert_password_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  diff: false
+
+- name: Write the issuance config
+  ansible.builtin.copy:
+    content: >-
+      {{ {'ca_url': semaphore_ssh_cert_ca_url,
+          'ca_fingerprint': semaphore_ssh_cert_ca_fingerprint,
+          'provisioner': semaphore_ssh_cert_provisioner,
+          'password_file': semaphore_ssh_cert_password_file,
+          'output_dir': semaphore_ssh_cert_output_dir,
+          'sources': semaphore_ssh_cert_source_list,
+          'principal': semaphore_ssh_cert_principal,
+          'key_uid': semaphore_ssh_cert_key_uid,
+          'root_file': semaphore_ssh_cert_root_file} | to_nice_json }}
+    dest: "{{ semaphore_ssh_cert_config_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Install the issuance script
+  ansible.builtin.copy:
+    src: semaphore-ssh-cert-issue.py
+    dest: "{{ semaphore_ssh_cert_script }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the issuance units
+  ansible.builtin.template:
+    src: "semaphore-ssh-cert.{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ semaphore_ssh_cert_unit }}.{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [service, timer]
+  register: semaphore_ssh_cert_units
+
+# Starting the timer runs the first issuance at once (OnActiveSec=0), and at every boot.
+- name: Enable and start the issuance timer
+  ansible.builtin.systemd:
+    name: "{{ semaphore_ssh_cert_unit }}.timer"
+    enabled: true
+    state: started
+    daemon_reload: "{{ semaphore_ssh_cert_units is changed }}"
+  when: not ansible_check_mode

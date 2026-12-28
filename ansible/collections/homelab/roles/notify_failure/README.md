@@ -102,6 +102,10 @@ See `defaults/main.yml`. `notify_failure_resend_api_key` is required — set
 `vault_notify_failure_resend_api_key` in Ansible Vault.
 `notify_failure_from_address` **must** be on a domain verified in your
 Resend account, or sending silently fails.
+`notify_failure_state_units` (the units `hush-unit-state` reports) defaults to the nas
+list; every host sets its own in `inventories/<host>/group_vars/all/`. Host-specific
+conditions live there too, not in the role default: nas adds `step-ca.service` only
+while `step_ca_enabled` (`notify_failure.yml`).
 
 ## Testing it without waiting for a real failure
 

@@ -100,3 +100,35 @@ argument_specs:
         required: false
         no_log: true
         description: cookie_encryption (Vault, copied verbatim from the Pi).
+      semaphore_ssh_ca_enabled:
+        type: bool
+        required: false
+        description: >-
+          Use the short-lived SSH certificate of the semaphore_ssh_cert role: mount its
+          output directory, an ssh_config drop-in and the host CA known_hosts read-only.
+          false leaves the Quadlet unchanged and removes the drop-in, the known_hosts and
+          the output directory with every published key.
+      semaphore_ssh_ca_dir:
+        type: path
+        required: false
+        description: >-
+          Output directory of the issuance (semaphore_ssh_cert_output_dir); same path in the
+          container. Owned by the semaphore_ssh_cert role (tmpfiles, root, 0711); created here
+          in the same state so the mount source always exists.
+      semaphore_ssh_ca_host_ca_keys:
+        type: list
+        elements: str
+        required: false
+        description: Active and standby host CA public keys. Default from the shared contract.
+      semaphore_ssh_ca_hosts:
+        type: dict
+        required: false
+        description: ssh_ca_hosts of the shared contract; its connection names are the @cert-authority patterns.
+      semaphore_ssh_ca_revoked_host_ca_keys:
+        type: list
+        elements: str
+        required: false
+        description: >-
+          Retired host CA or compromised host public keys (OpenSSH public key lines).
+          Each becomes an `@revoked * <type> <base64>` line before the @cert-authority lines.
+          Default empty.

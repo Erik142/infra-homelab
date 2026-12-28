@@ -1,0 +1,96 @@
+---
+# Everything step-ca reads. Root owns it all and the CA account may only read it, except
+# the database. Encrypted keys live in the data directory (btrbk source, FR-42); their
+# passwords in step_ca_password_dir on the root filesystem (FR-43). Any change restarts
+# the CA: it reads keys and passwords only at start.
+
+- name: Create the CA directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner | default('root') }}"
+    group: "{{ step_ca_user }}"
+    mode: "{{ item.mode | default('0750') }}"
+  loop:
+    - path: "{{ step_ca_data_dir }}"
+    - path: "{{ step_ca_data_dir }}/config"
+    - path: "{{ step_ca_data_dir }}/certs"
+    - path: "{{ step_ca_data_dir }}/secrets"
+    - path: "{{ step_ca_paths.templates }}"
+    - path: "{{ step_ca_paths.db }}"
+      owner: "{{ step_ca_user }}"
+      mode: "0700"
+    - path: "{{ step_ca_password_dir }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Write the key passwords
+  ansible.builtin.copy:
+    dest: "{{ item.dest }}"
+    content: "{{ item.value | trim }}"
+    owner: root
+    group: "{{ step_ca_user }}"
+    mode: "0440"
+  loop:
+    - {dest: "{{ step_ca_paths.intermediate_password }}", value: "{{ step_ca_intermediate_password }}"}
+    - {dest: "{{ step_ca_paths.ssh_user_ca_password }}", value: "{{ step_ca_ssh_user_ca_password }}"}
+    - {dest: "{{ step_ca_paths.ssh_host_ca_password }}", value: "{{ step_ca_ssh_host_ca_password }}"}
+  no_log: true
+  notify: Restart step-ca
+
+- name: Write the encrypted intermediate and SSH CA keys
+  ansible.builtin.copy:
+    dest: "{{ item.dest }}"
+    content: "{{ item.value | trim }}\n"
+    owner: root
+    group: "{{ step_ca_user }}"
+    mode: "0440"
+  loop:
+    - {dest: "{{ step_ca_paths.intermediate_key }}", value: "{{ step_ca_intermediate_key }}"}
+    - {dest: "{{ step_ca_paths.ssh_user_ca_key }}", value: "{{ step_ca_ssh_user_ca_key }}"}
+    - {dest: "{{ step_ca_paths.ssh_host_ca_key }}", value: "{{ step_ca_ssh_host_ca_key }}"}
+  no_log: true
+  notify: Restart step-ca
+
+# Public material. The SSH CA public keys are for reference on the host (the CA derives
+# them from the private keys; check.yml compares).
+- name: Write the certificates and SSH CA public keys
+  ansible.builtin.copy:
+    dest: "{{ item.dest }}"
+    content: "{{ item.value | trim }}\n"
+    owner: root
+    group: "{{ step_ca_user }}"
+    mode: "0644"
+  loop:
+    - {dest: "{{ step_ca_paths.root }}", value: "{{ step_ca_root_certificate }}"}
+    - {dest: "{{ step_ca_paths.intermediate }}", value: "{{ step_ca_intermediate_certificate }}"}
+    - {dest: "{{ step_ca_paths.ssh_user_ca_public_key }}", value: "{{ step_ca_ssh_user_ca_public_key }}"}
+    - {dest: "{{ step_ca_paths.ssh_host_ca_public_key }}", value: "{{ step_ca_ssh_host_ca_public_key }}"}
+  loop_control:
+    label: "{{ item.dest }}"
+  notify: Restart step-ca
+
+- name: Install the certificate templates
+  ansible.builtin.copy:
+    src: "templates/{{ item }}"
+    dest: "{{ step_ca_paths.templates }}/{{ item }}"
+    owner: root
+    group: "{{ step_ca_user }}"
+    mode: "0640"
+  loop:
+    - owner-ssh.tpl
+    - semaphore-ssh.tpl
+    - host-bootstrap-ssh.tpl
+    - deny-x509.tpl
+  notify: Restart step-ca
+
+# Holds the OIDC client secret, which step-ca publishes on /provisioners anyway (spec
+# Inputs), and the JWK keys, which are public. No key or password.
+- name: Render ca.json
+  ansible.builtin.template:
+    src: ca.json.j2
+    dest: "{{ step_ca_paths.config }}"
+    owner: root
+    group: "{{ step_ca_user }}"
+    mode: "0640"
+  notify: Restart step-ca

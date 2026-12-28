@@ -1,0 +1,20 @@
+---
+# One verify playbook per area, owned by the task named in each file.
+# CI runs one matrix leg per SSH_CERTS_PART (ca, trust, rollback, hostcert, e2e, drills; trust/rollback
+# and e2e/drills are the halves of verify_trust.yml and verify_e2e.yml) to keep each leg short;
+# unset (a local run) verifies everything.
+- name: Verify the CA
+  ansible.builtin.import_playbook: verify_ca.yml
+  when: lookup('ansible.builtin.env', 'SSH_CERTS_PART') in ['', 'ca']
+- name: Verify sshd certificate trust
+  ansible.builtin.import_playbook: verify_trust.yml
+  when: lookup('ansible.builtin.env', 'SSH_CERTS_PART') in ['', 'trust', 'rollback']
+- name: Verify host certificates
+  ansible.builtin.import_playbook: verify_hostcert.yml
+  when: lookup('ansible.builtin.env', 'SSH_CERTS_PART') in ['', 'hostcert']
+- name: Verify Semaphore's certificate issuance
+  ansible.builtin.import_playbook: verify_semaphore.yml
+  when: lookup('ansible.builtin.env', 'SSH_CERTS_PART') in ['', 'ca']
+- name: Verify end to end
+  ansible.builtin.import_playbook: verify_e2e.yml
+  when: lookup('ansible.builtin.env', 'SSH_CERTS_PART') in ['', 'e2e', 'drills']

@@ -1,0 +1,9 @@
+---
+# step-ca reads its keys, passwords and templates at start. daemon_reload: on a first
+# run this can execute before the container role has loaded the Quadlet into systemd.
+- name: Restart step-ca
+  ansible.builtin.systemd:
+    name: "{{ step_ca_unit }}"
+    state: restarted
+    daemon_reload: true
+  when: not ansible_check_mode

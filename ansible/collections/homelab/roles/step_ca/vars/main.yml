@@ -1,0 +1,166 @@
+---
+# Fixed by the spec (reqs/ssh-certificates-step-ca.md FR-52..56, NFR-01), not tunables:
+# role vars outrank inventory, so no group_var can add a provisioner or widen a limit.
+
+# Inputs that must be non-empty while step_ca_enabled (checked in tasks/validate.yml,
+# which names every empty one and prints no value).
+step_ca_required_inputs:
+  - step_ca_owner_subject
+  - step_ca_owner_email
+  - step_ca_owner_mac_address
+  - step_ca_oidc_client_id
+  - step_ca_oidc_client_secret
+  - step_ca_oidc_configuration_endpoint
+  - step_ca_root_fingerprint
+  - step_ca_root_certificate
+  - step_ca_intermediate_certificate
+  - step_ca_intermediate_key
+  - step_ca_intermediate_password
+  - step_ca_ssh_user_ca_key
+  - step_ca_ssh_user_ca_password
+  - step_ca_ssh_host_ca_key
+  - step_ca_ssh_host_ca_password
+  - step_ca_ssh_user_ca_public_key
+  - step_ca_ssh_host_ca_public_key
+  - step_ca_semaphore_provisioner_key
+  - step_ca_semaphore_provisioner_encrypted_key
+  - step_ca_host_bootstrap_provisioner_key
+  - step_ca_host_bootstrap_provisioner_encrypted_key
+
+# Files below step_ca_data_dir (mounted at the same path in the container).
+step_ca_paths:
+  config: "{{ step_ca_data_dir }}/config/ca.json"
+  root: "{{ step_ca_data_dir }}/certs/root_ca.crt"
+  intermediate: "{{ step_ca_data_dir }}/certs/intermediate_ca.crt"
+  ssh_user_ca_public_key: "{{ step_ca_data_dir }}/certs/ssh_user_ca_key.pub"
+  ssh_host_ca_public_key: "{{ step_ca_data_dir }}/certs/ssh_host_ca_key.pub"
+  intermediate_key: "{{ step_ca_data_dir }}/secrets/intermediate_ca_key"
+  ssh_user_ca_key: "{{ step_ca_data_dir }}/secrets/ssh_user_ca_key"
+  ssh_host_ca_key: "{{ step_ca_data_dir }}/secrets/ssh_host_ca_key"
+  templates: "{{ step_ca_data_dir }}/templates"
+  db: "{{ step_ca_data_dir }}/db"
+  intermediate_password: "{{ step_ca_password_dir }}/intermediate_ca.password"
+  ssh_user_ca_password: "{{ step_ca_password_dir }}/ssh_user_ca.password"
+  ssh_host_ca_password: "{{ step_ca_password_dir }}/ssh_host_ca.password"
+
+# The step-ca command line (Quadlet Exec=; the image's entrypoint execs it). The three
+# password files unlock the intermediate key and the two active SSH CA keys.
+step_ca_command: >-
+  /usr/local/bin/step-ca {{ step_ca_paths.config }}
+  --password-file {{ step_ca_paths.intermediate_password }}
+  --ssh-user-password-file {{ step_ca_paths.ssh_user_ca_password }}
+  --ssh-host-password-file {{ step_ca_paths.ssh_host_ca_password }}
+
+# source-address values: plain addresses as /32, joined like an OpenSSH option.
+step_ca_owner_source_address: >-
+  {{ step_ca_owner_sources | map('regex_replace', '^([^/]+)$', '\1/32') | join(',') }}
+step_ca_semaphore_source_address: >-
+  {{ step_ca_semaphore_sources | map('regex_replace', '^([^/]+)$', '\1/32') | join(',') }}
+
+# The four provisioners (FR-52). Open-source step-ca ignores provisioner `policy`
+# (spike T-01), so the SSH templates are the enforcement; their values come from
+# templateData, the templates themselves are static (files/templates/).
+step_ca_provisioners:
+  # Owner (FR-06..09, FR-49, FR-54, FR-55): Pocket ID, 12 h, principal owner only.
+  - type: OIDC
+    name: owner
+    clientID: "{{ step_ca_oidc_client_id }}"
+    clientSecret: "{{ step_ca_oidc_client_secret }}"
+    configurationEndpoint: "{{ step_ca_oidc_configuration_endpoint }}"
+    # Admins bypass the validity and principal limits (FR-54).
+    admins: []
+    domains: []
+    listenAddress: "{{ step_ca_oidc_listen_address }}"
+    claims:
+      enableSSHCA: true
+      minUserSSHCertDuration: 5m
+      defaultUserSSHCertDuration: 12h
+      maxUserSSHCertDuration: 12h
+      disableRenewal: true
+    options:
+      # X.509 denied (FR-53): this template always fails.
+      x509: {templateFile: "{{ step_ca_paths.templates }}/deny-x509.tpl"}
+      ssh:
+        templateFile: "{{ step_ca_paths.templates }}/owner-ssh.tpl"
+        templateData:
+          OwnerSubject: "{{ step_ca_owner_subject }}"
+          OwnerEmail: "{{ step_ca_owner_email }}"
+          OwnerPrincipal: "{{ step_ca_owner_principal }}"
+          OwnerSourceAddress: "{{ step_ca_owner_source_address }}"
+  # Semaphore (FR-10..12): 60 min, principal semaphore, Semaphore source list.
+  - type: JWK
+    name: semaphore
+    key: "{{ step_ca_semaphore_provisioner_key }}"
+    encryptedKey: "{{ step_ca_semaphore_provisioner_encrypted_key }}"
+    claims:
+      enableSSHCA: true
+      minUserSSHCertDuration: 5m
+      defaultUserSSHCertDuration: 1h
+      maxUserSSHCertDuration: 1h
+      disableRenewal: true
+    options:
+      # X.509 denied (FR-53): this template always fails.
+      x509: {templateFile: "{{ step_ca_paths.templates }}/deny-x509.tpl"}
+      ssh:
+        templateFile: "{{ step_ca_paths.templates }}/semaphore-ssh.tpl"
+        templateData:
+          SemaphoreKeyID: semaphore
+          SemaphorePrincipal: "{{ step_ca_semaphore_principal }}"
+          SemaphoreSourceAddress: "{{ step_ca_semaphore_source_address }}"
+  # Host bootstrap (FR-56, FR-27, FR-62): host certificates, 30 d, one host's names.
+  - type: JWK
+    name: host-bootstrap
+    key: "{{ step_ca_host_bootstrap_provisioner_key }}"
+    encryptedKey: "{{ step_ca_host_bootstrap_provisioner_encrypted_key }}"
+    claims:
+      enableSSHCA: true
+      minHostSSHCertDuration: 1h
+      defaultHostSSHCertDuration: 720h
+      maxHostSSHCertDuration: 720h
+      disableRenewal: true
+    options:
+      # X.509 denied (FR-53): this template always fails.
+      x509: {templateFile: "{{ step_ca_paths.templates }}/deny-x509.tpl"}
+      ssh:
+        templateFile: "{{ step_ca_paths.templates }}/host-bootstrap-ssh.tpl"
+        templateData:
+          HostGroups: "{{ step_ca_host_principal_groups }}"
+  # Host renewal (FR-28): renews, rekeys and revokes host certificates only; no X.509
+  # signing exists for SSHPOP. Renewal keeps the window length (BR-12).
+  - type: SSHPOP
+    name: sshpop
+    claims:
+      enableSSHCA: true
+      minHostSSHCertDuration: 1h
+      defaultHostSSHCertDuration: 720h
+      maxHostSSHCertDuration: 720h
+
+# ca.json (rendered by templates/ca.json.j2).
+step_ca_config:
+  root: "{{ step_ca_paths.root }}"
+  federatedRoots: null
+  crt: "{{ step_ca_paths.intermediate }}"
+  key: "{{ step_ca_paths.intermediate_key }}"
+  address: ":{{ step_ca_port }}"
+  insecureAddress: ""
+  dnsNames: "{{ step_ca_dns_names }}"
+  ssh:
+    hostKey: "{{ step_ca_paths.ssh_host_ca_key }}"
+    userKey: "{{ step_ca_paths.ssh_user_ca_key }}"
+  logger:
+    format: text
+  db:
+    type: badgerv2
+    dataSource: "{{ step_ca_paths.db }}"
+    badgerFileLoadingMode: ""
+  authority:
+    # No remote administration (FR-52): provisioners come only from this file.
+    enableAdmin: false
+    provisioners: "{{ step_ca_provisioners }}"
+  tls:
+    cipherSuites:
+      - TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
+      - TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+    minVersion: 1.2
+    maxVersion: 1.3
+    renegotiation: false

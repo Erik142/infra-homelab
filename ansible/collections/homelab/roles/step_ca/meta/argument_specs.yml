@@ -1,0 +1,202 @@
+---
+argument_specs:
+  main:
+    short_description: step-ca SSH certificate authority on nas (Podman Quadlet, four limited provisioners).
+    description:
+      - Renders ca.json with exactly four provisioners (OIDC owner, JWK Semaphore, JWK host
+        bootstrap, SSHPOP), their SSH templates and an always-failing X.509 template, and
+        runs step-ca with host networking as a non-root, capability-free container.
+      - Adds a reload watchdog that re-initialises an Uninitialized OIDC provisioner (FR-64).
+      - While step_ca_enabled is true, every empty input fails the run before any change.
+    options:
+      step_ca_enabled:
+        type: bool
+        required: false
+        description: Deploy the CA (rollout phase P1). False changes nothing.
+      step_ca_secrets_file:
+        type: str
+        required: false
+        description: Vault file with the CA secrets, loaded only while enabled. Empty loads nothing.
+      step_ca_url:
+        type: str
+        required: false
+        description: URL clients use (https://<name>:<step_ca_port>). Default ssh_ca_url from the shared contract.
+      step_ca_root_fingerprint:
+        type: str
+        required: false
+        description: SHA-256 of the X.509 root (64 hex digits). Default ssh_ca_root_fingerprint. Checked against the running CA.
+      step_ca_ssh_user_ca_public_key:
+        type: str
+        required: false
+        description: Active user CA public key. Default ssh_ca_user_ca_key_active. Checked against the running CA.
+      step_ca_ssh_host_ca_public_key:
+        type: str
+        required: false
+        description: Active host CA public key. Default ssh_ca_host_ca_key_active. Checked against the running CA.
+      step_ca_owner_principal:
+        type: str
+        required: false
+        description: The only principal of owner certificates. Default ssh_ca_owner_principal.
+      step_ca_semaphore_principal:
+        type: str
+        required: false
+        description: The only principal of Semaphore certificates. Default ssh_ca_semaphore_principal.
+      step_ca_owner_mac_address:
+        type: str
+        required: false
+        description: The Mac's pinned ZeroTier IPv4 address, added as /32 to the owner source-address. Default ssh_ca_owner_mac_zerotier_address.
+      step_ca_owner_sources:
+        type: list
+        elements: str
+        required: false
+        description: Owner certificate source-address list. Default the union of ssh_ca_hosts.*.owner_sources plus the Mac's /32.
+      step_ca_semaphore_sources:
+        type: list
+        elements: str
+        required: false
+        description: Semaphore certificate source-address list. Default ssh_ca_semaphore_sources.
+      step_ca_host_principal_groups:
+        type: list
+        elements: list
+        required: false
+        description: >-
+          One list of host certificate names per host (connection_names plus
+          connection_names_extra of ssh_ca_hosts). A bootstrap certificate's principals
+          must all come from one list.
+      step_ca_image:
+        type: str
+        required: false
+        description: step-ca image, pinned by digest (the role refuses a tag).
+      step_ca_container_name:
+        type: str
+        required: false
+        description: Container name; the Quadlet generates <name>.service.
+      step_ca_unit:
+        type: str
+        required: false
+        description: systemd unit of the CA (Quadlet-generated). Listed in hush_recovery_units.
+      step_ca_port:
+        type: int
+        required: false
+        description: Port step-ca listens on in the host network namespace. Must match step_ca_url.
+      step_ca_allowed_sources:
+        type: list
+        elements: str
+        required: false
+        description: >-
+          CIDRs the firewall opens step_ca_port for. group_vars build firewall_rich_rules
+          from it; the role opens nothing itself and fails unless the rules match exactly.
+      step_ca_user:
+        type: str
+        required: false
+        description: System account the container runs as; its primary group has the same name.
+      step_ca_account_uid:
+        type: int
+        required: false
+        description: Pinned uid of step_ca_user (1..999).
+      step_ca_account_gid:
+        type: int
+        required: false
+        description: Pinned gid of step_ca_user (1..999).
+      step_ca_data_dir:
+        type: path
+        required: false
+        description: Configuration, certificates, encrypted keys, templates and database. Must be below a btrbk source.
+      step_ca_password_dir:
+        type: path
+        required: false
+        description: Key password files, read-only in the container. Must be below /etc and outside every btrbk source.
+      step_ca_mount_path:
+        type: path
+        required: false
+        description: Mount the data directory is on (RequiresMountsFor=).
+      step_ca_backup_sources:
+        type: list
+        elements: path
+        required: false
+        description: btrbk source paths. Default the paths of btrbk_sources.
+      step_ca_dns_names:
+        type: list
+        elements: str
+        required: false
+        description: Names of the CA's TLS certificate. Must contain the step_ca_url host and 127.0.0.1.
+      step_ca_root_certificate:
+        type: str
+        required: false
+        description: X.509 root certificate (PEM) from the key ceremony.
+      step_ca_intermediate_certificate:
+        type: str
+        required: false
+        description: X.509 intermediate certificate (PEM) from the key ceremony.
+      step_ca_intermediate_key:
+        type: str
+        required: false
+        description: Password-encrypted intermediate key (PEM). nas Vault.
+      step_ca_intermediate_password:
+        type: str
+        required: false
+        description: Password of step_ca_intermediate_key. nas Vault.
+      step_ca_ssh_user_ca_key:
+        type: str
+        required: false
+        description: Password-encrypted active SSH user CA key (PEM). nas Vault.
+      step_ca_ssh_user_ca_password:
+        type: str
+        required: false
+        description: Password of step_ca_ssh_user_ca_key. nas Vault.
+      step_ca_ssh_host_ca_key:
+        type: str
+        required: false
+        description: Password-encrypted active SSH host CA key (PEM). nas Vault.
+      step_ca_ssh_host_ca_password:
+        type: str
+        required: false
+        description: Password of step_ca_ssh_host_ca_key. nas Vault.
+      step_ca_oidc_configuration_endpoint:
+        type: str
+        required: false
+        description: Pocket ID's discovery URL (https; http only on 127.0.0.1 for a test issuer).
+      step_ca_oidc_client_id:
+        type: str
+        required: false
+        description: Pocket ID client ID of the step-ca client.
+      step_ca_oidc_client_secret:
+        type: str
+        required: false
+        description: Pocket ID client secret. nas Vault (step-ca publishes it to clients).
+      step_ca_oidc_listen_address:
+        type: str
+        required: false
+        description: Redirect listener of the step CLI (127.0.0.1:port); Pocket ID's callback URL.
+      step_ca_owner_subject:
+        type: str
+        required: false
+        description: The owner's Pocket ID subject (sub). Any other subject is refused.
+      step_ca_owner_email:
+        type: str
+        required: false
+        description: The owner's email; must equal the token's email and becomes the certificate key ID.
+      step_ca_semaphore_provisioner_key:
+        type: dict
+        required: false
+        description: Public JWK of the Semaphore provisioner (public/semaphore_provisioner.pub.json).
+      step_ca_semaphore_provisioner_encrypted_key:
+        type: str
+        required: false
+        description: Compact encrypted private JWK (public/semaphore_provisioner.key.jwe). Its password is not on nas.
+      step_ca_host_bootstrap_provisioner_key:
+        type: dict
+        required: false
+        description: Public JWK of the host bootstrap provisioner (public/host_bootstrap_provisioner.pub.json).
+      step_ca_host_bootstrap_provisioner_encrypted_key:
+        type: str
+        required: false
+        description: Compact encrypted private JWK (public/host_bootstrap_provisioner.key.jwe). Its password is in 1Password only.
+      step_ca_watchdog_on_calendar:
+        type: str
+        required: false
+        description: OnCalendar= of the reload watchdog timer (*:0/N, N <= 5 dividing 60).
+      step_ca_watchdog_script_path:
+        type: path
+        required: false
+        description: Where the reload watchdog script is installed.

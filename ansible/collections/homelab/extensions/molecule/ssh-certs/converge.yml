@@ -1,0 +1,8 @@
+---
+# One converge playbook per area, so the tasks that own them can change them independently.
+- name: Converge the CA
+  ansible.builtin.import_playbook: converge_ca.yml
+- name: Converge sshd certificate trust
+  ansible.builtin.import_playbook: converge_trust.yml
+- name: Converge Semaphore's certificate issuance
+  ansible.builtin.import_playbook: converge_semaphore.yml

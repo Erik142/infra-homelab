@@ -80,6 +80,66 @@ playbook passes `--skip-tags semaphore,zerotier` (SH-FR-149), so a run started
 from this very Semaphore never restarts `semaphore.service` (SH-FR-66). A change to this role's
 files therefore has to be applied from the workstation (`--tags semaphore`). The restart handler is skipped in `--check`.
 
+## SSH certificates and template skip-tags
+
+With `semaphore_ssh_ca_enabled` (ops: follows `semaphore_ssh_cert_enabled`, rollout
+phase P3) Semaphore logs in with the short-lived certificate of the
+`semaphore_ssh_cert` role and checks host keys strictly (spec
+`reqs/ssh-certificates-step-ca.md` FR-14, FR-18, FR-19). The Quadlet then mounts, all
+read-only:
+
+| Host | Container | Content |
+|---|---|---|
+| `/run/semaphore-ssh-cert` | same path | published key and certificate, `ssh_config` fragment naming them |
+| `<data dir>/ssh/00-ssh-ca.conf` | `/etc/ssh/ssh_config.d/00-ssh-ca.conf` | `Include` of the fragment, `StrictHostKeyChecking yes`, known_hosts below |
+| `<data dir>/ssh/ssh_known_hosts_ca` | `/etc/ssh/ssh_known_hosts_ca` | `@revoked * <key>` lines (`semaphore_ssh_ca_revoked_host_ca_keys`), then `@cert-authority` lines, active and standby host CA keys, every connection name |
+
+The drop-in sorts before the image's `semaphore.conf` (`StrictHostKeyChecking no`,
+`UserKnownHostsFile /dev/null`); ssh keeps the first value. Semaphore also exports
+`ANSIBLE_HOST_KEY_CHECKING=False`, which makes Ansible add
+`-o StrictHostKeyChecking=no` on the command line; `ansible_host_key_checking: true`
+in every inventory's `group_vars/all/vars.yml` outranks it. `/run/semaphore-ssh-cert` is
+root-owned, mode 0711, in every generation directory too: the container user (uid 1001)
+reaches the files but cannot create, rename or replace any entry, so it cannot plant a
+symlink for the root issuance to follow. Only the private key belongs to uid 1001 (0400);
+certificate, public key and `ssh_config` fragment are root's, 0444. The `semaphore_ssh_cert`
+role owns the directory and its tmpfiles entry (recreated at every boot); this role creates
+it in the same state, because Podman refuses to start the container without a mount
+source. Disabled, the Quadlet is unchanged, and the `ssh/` directory and the output
+directory with every published key are removed.
+
+`semaphore_ssh_ca_revoked_host_ca_keys` (default empty, set in `inventories/ops/group_vars/all/semaphore_ssh_cert.yml`)
+takes retired host CA keys or a compromised host's key as OpenSSH public key lines.
+Each becomes `@revoked * <type> <base64>` above the `@cert-authority` lines, the same
+line `scripts/ssh-known-hosts.py --revoked-host-ca-key KEY` prints for the workstation.
+Apply with `--tags semaphore` from the workstation (the restart picks up the file).
+
+Switching on restarts the container (the Quadlet changes), so no ControlPersist master
+opened before strict checking is reused.
+
+Required template settings, in two steps (FR-19: the CA role, the issuance and the host
+certificate bootstrap are applied from the workstation only):
+
+- Skip-tags: set in rollout phase P0, before any certificate exists. The key store stays
+  on the static Semaphore key: every run still logs in with it.
+- Key store None: only in P3 step 3, after `semaphore_ssh_cert` and this role were applied
+  with the certificate on. From then on the identity comes only from the published
+  fragment. Setting it earlier leaves Semaphore without any key. Rollback (P3): back to
+  the static key first.
+
+| Playbook | Skip-tags (P0) | Key store (P3 step 3) |
+|---|---|---|
+| nas | `ssh_host_cert_bootstrap,step_ca` | None |
+| ops | `semaphore,zerotier,semaphore_ssh_cert,ssh_host_cert_bootstrap` | None |
+| ci | `ssh_host_cert_bootstrap` | None |
+| edge | `ssh_host_cert_bootstrap` | None |
+
+Tests: `python3 -m unittest discover -s scripts/tests -p test_semaphore_ssh.py -v`
+(templates, inventories, tags). With `SEMAPHORE_SSH_DOCKER_TEST=1` it also runs the real
+Semaphore image against a host with a certificate from the host CA (accepted) and one
+from another CA (refused), under Semaphore's environment (local only: needs docker, the
+Semaphore image and the `homelab-molecule:ssh-certs` image).
+
 ## Pocket ID login — know the two gaps
 
 Confirmed working against Semaphore's own documented Pocket ID integration

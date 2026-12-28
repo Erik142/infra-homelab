@@ -1,0 +1,52 @@
+---
+# Start one test sshd on a loopback port that presents a given host key and, if set, its
+# certificate (verify_e2e.yml). The host key is never the instance's own, so the
+# converged sshd stays untouched. Stopped by host-sshd-stop.yml.
+#
+# Variables: hs_name (unit suffix), hs_port, hs_key (private key path), hs_cert (certificate
+# path, "" for none).
+- name: Write the test sshd's configuration ({{ hs_name }})
+  ansible.builtin.copy:
+    dest: "/etc/ssh/e2e-sshd-{{ hs_name }}.conf"
+    owner: root
+    group: root
+    mode: "0600"
+    content: |
+      Port {{ hs_port }}
+      ListenAddress 127.0.0.1
+      HostKey {{ hs_key }}
+      {% if hs_cert | default('') | length > 0 %}
+      HostCertificate {{ hs_cert }}
+      {% endif %}
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      UsePAM no
+      # Every probe connects from the proxy on 127.0.0.1 and ends in a failed login.
+      PerSourcePenalties no
+      MaxStartups 100
+      PidFile none
+      LogLevel ERROR
+
+- name: Describe the test sshd as a unit ({{ hs_name }})
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/e2e-sshd-{{ hs_name }}.service"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=ssh-certs verify_e2e.yml test sshd {{ hs_name }}
+      [Service]
+      ExecStart=/usr/sbin/sshd -D -e -f /etc/ssh/e2e-sshd-{{ hs_name }}.conf
+
+- name: Start the test sshd ({{ hs_name }})
+  ansible.builtin.systemd:
+    name: "e2e-sshd-{{ hs_name }}.service"
+    daemon_reload: true
+    state: restarted
+
+- name: Wait until the test sshd listens ({{ hs_name }})
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ hs_port }}"
+    timeout: 20

@@ -36,6 +36,10 @@ def render(host: str) -> None:
     dst.mkdir(parents=True)
 
     example = yaml.safe_load((src / "vault.yml.example").read_text()) or {}
+    # Secrets under their own vault id live next to group_vars (nas: the CA keys).
+    extra = src.parent.parent / "ca_vault.yml.example"
+    if extra.exists():
+        example |= yaml.safe_load(extra.read_text()) or {}
     stub = {}
     for name, value in example.items():
         stub[name] = f"molecule-fake-{name}" if isinstance(value, str) else value

@@ -1,0 +1,6 @@
+# {{ ansible_managed }}
+# Revocation list of this host (ssh_certificates_revoked), in ssh-keygen's KRL spec format.
+# {{ ssh_certificates_krl_file }} is built from it; serials and key IDs apply to any CA.
+{% for entry in ssh_certificates_revoked %}
+{{ entry }}
+{% endfor %}

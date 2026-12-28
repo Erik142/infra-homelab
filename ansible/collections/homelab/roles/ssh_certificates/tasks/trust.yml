@@ -1,0 +1,418 @@
+---
+# sshd trust for step-ca SSH user certificates (FR-20..25, FR-58..60).
+#
+# The order is what keeps a mistake from locking the owner out (spec risks R2, R8):
+#  1. Every input is checked before anything on the host changes.
+#  2. The CA key file, the principals file and the KRL are written next. sshd reads them
+#     at every login, so they take effect without a reload. The KRL is built and checked
+#     in a temporary directory and only a valid one replaces the installed file: a
+#     RevokedKeys file sshd cannot read refuses every public key login, and `sshd -t`
+#     never opens it.
+#  3. The drop-in is written last. The full configuration must pass `sshd -t` and
+#     `sshd -T` must show the drop-in's values; otherwise the previous drop-in is put
+#     back and the run fails.
+#  4. Only then is sshd reloaded.
+- name: Start without a confirmed KRL or host certificate
+  ansible.builtin.set_fact:
+    ssh_certificates_krl_confirmed: false
+    ssh_certificates_host_cert_present: false
+
+- name: Refuse missing or malformed certificate trust inputs
+  ansible.builtin.assert:
+    that:
+      - ssh_certificates_host_id | length > 0
+      - ssh_certificates_user_ca_keys | length > 0
+      - ssh_certificates_owner_sources | length > 0
+      - ssh_certificates_semaphore_sources | length > 0
+      - ssh_certificates_host_certificate_file | length > 0
+      # The renewal timer (renewal.yml) needs the CA.
+      - ssh_certificates_ca_url is match('https://[^\s/]+(:[0-9]+)?/?\Z')
+      - ssh_certificates_ca_root_fingerprint is match(ssh_certificates_fingerprint_regex)
+      - ssh_certificates_user_ca_keys | reject('match', ssh_certificates_ca_key_regex) | list | length == 0
+      - (ssh_certificates_owner_sources + ssh_certificates_semaphore_sources) | reject('match', ssh_certificates_source_regex) | list | length == 0
+      - (ssh_certificates_owner_sources + ssh_certificates_semaphore_sources) | select('search', '/0\Z') | list | length == 0
+      - ssh_certificates_revoked | reject('match', ssh_certificates_revoked_regex) | list | length == 0
+      - >-
+        [ssh_certificates_account, ssh_certificates_owner_principal, ssh_certificates_semaphore_principal]
+        | reject('match', ssh_certificates_name_regex) | list | length == 0
+    fail_msg: >-
+      ssh_certificates_enabled is true, but an input is empty or malformed: host id
+      ({{ ssh_certificates_host_id }}), ssh_certificates_user_ca_keys (one OpenSSH public key
+      line each), ssh_certificates_owner_sources and ssh_certificates_semaphore_sources (IP
+      addresses or CIDRs, no /0), ssh_certificates_host_certificate_file, ssh_certificates_ca_url
+      (https://host[:port]), ssh_certificates_ca_root_fingerprint (64 lowercase hex digits),
+      ssh_certificates_revoked (KRL spec lines) or the account and principal names. Fill ssh_ca_* in
+      inventories/shared/ssh_ca.yml first. Nothing was changed.
+    quiet: true
+
+- name: Stage, check and write the trust files
+  block:
+    - name: Create a temporary directory for the checks
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: ssh_certificates.
+      register: ssh_certificates_tmp
+      check_mode: false
+      changed_when: false
+
+    - name: Stage the CA keys for the checks
+      ansible.builtin.copy:
+        dest: "{{ ssh_certificates_tmp.path }}/ca_keys"
+        content: "{{ ssh_certificates_user_ca_keys | join('\n') }}\n"
+        mode: "0600"
+      check_mode: false
+      changed_when: false
+      diff: false
+
+    - name: Read the CA keys with ssh-keygen
+      ansible.builtin.command:
+        argv: [ssh-keygen, -l, -f, "{{ ssh_certificates_tmp.path }}/ca_keys"]
+      register: ssh_certificates_ca_key_check
+      check_mode: false
+      changed_when: false
+      failed_when: false
+
+    # ssh-keygen -l skips lines it cannot read, so the count is what proves each key.
+    - name: Refuse a CA key that ssh-keygen cannot read
+      ansible.builtin.assert:
+        that:
+          - ssh_certificates_ca_key_check.rc == 0
+          - ssh_certificates_ca_key_check.stdout_lines | length == ssh_certificates_user_ca_keys | length
+        fail_msg: >-
+          ssh-keygen read {{ ssh_certificates_ca_key_check.stdout_lines | length }} of the
+          {{ ssh_certificates_user_ca_keys | length }} keys in ssh_certificates_user_ca_keys.
+          Nothing was changed. {{ ssh_certificates_ca_key_check.stderr }}
+        quiet: true
+
+    # L1: the break-glass key and the active user CA key must never be revoked. Body and
+    # SHA256 fingerprint are compared, so every accepted entry form is caught: a key line,
+    # `key: <key>` and `sha256: [SHA256:]<fingerprint>`.
+    - name: Stage the keys that must never be revoked
+      ansible.builtin.copy:
+        dest: "{{ ssh_certificates_tmp.path }}/never_revoked"
+        content: "{{ (ssh_certificates_never_revoked_keys | join('\n')) ~ '\n' }}"
+        mode: "0600"
+      check_mode: false
+      changed_when: false
+      diff: false
+      when: ssh_certificates_never_revoked_keys | length > 0
+
+    - name: Read the fingerprints of the keys that must never be revoked
+      ansible.builtin.command:
+        argv: [ssh-keygen, -l, -E, sha256, -f, "{{ ssh_certificates_tmp.path }}/never_revoked"]
+      register: ssh_certificates_never_revoked_check
+      check_mode: false
+      changed_when: false
+      failed_when: false
+      when: ssh_certificates_never_revoked_keys | length > 0
+
+    # Each value is base64 (a key body, or a fingerprint without its SHA256: prefix); a
+    # revocation entry names it when the value stands alone between spaces or a colon.
+    - name: Refuse to revoke the break-glass key or the active user CA key
+      vars:
+        ssh_certificates_never_revoked_values: >-
+          {{ ssh_certificates_never_revoked_keys | map('regex_replace', '^\S+\s+(\S+).*$', '\1') | list
+             + ((ssh_certificates_never_revoked_check.stdout_lines | default([]))
+                | map('regex_replace', '^\S+\s+SHA256:(\S+)\s.*$', '\1') | list) }}
+      ansible.builtin.assert:
+        that: >-
+          ssh_certificates_revoked
+          | select('search', '(^|[\s:])' ~ (item | regex_escape) ~ '(\s|$)')
+          | list | length == 0
+        fail_msg: >-
+          ssh_certificates_revoked names the break-glass key (ssh_authorized_keys_break_glass_key)
+          or the active user CA key (ssh_ca_user_ca_key_active), as a key or its SHA256
+          fingerprint. Revoking either locks the owner out; it must never be revoked. Rotate
+          the user CA first (runbook) or remove the entry. Nothing was changed.
+        quiet: true
+      loop: "{{ ssh_certificates_never_revoked_values }}"
+      loop_control:
+        index_var: ssh_certificates_never_revoked_index
+        label: "protected value {{ ssh_certificates_never_revoked_index }}"
+
+    - name: Look for the host certificate
+      ansible.builtin.stat:
+        path: "{{ ssh_certificates_host_certificate_file }}"
+      register: ssh_certificates_host_cert_stat
+
+    - name: Read the host certificate
+      ansible.builtin.command:
+        argv: [ssh-keygen, -L, -f, "{{ ssh_certificates_host_certificate_file }}"]
+      register: ssh_certificates_host_cert_check
+      check_mode: false
+      changed_when: false
+      failed_when: false
+      when: ssh_certificates_host_cert_stat.stat.exists
+
+    - name: Refuse a host certificate that is not an Ed25519 host certificate
+      ansible.builtin.assert:
+        that:
+          - ssh_certificates_host_cert_check.rc == 0
+          - ssh_certificates_host_cert_check.stdout is search('Type:\s+ssh-ed25519-cert-v01@openssh\.com host certificate')
+        fail_msg: >-
+          {{ ssh_certificates_host_certificate_file }} is not an Ed25519 host certificate, so
+          HostCertificate cannot name it. Nothing was changed. Remove or reissue it
+          (--tags ssh_host_cert_bootstrap). {{ ssh_certificates_host_cert_check.stderr | default('') }}
+        quiet: true
+      when: ssh_certificates_host_cert_stat.stat.exists
+
+    - name: Remember whether the drop-in names the host certificate
+      ansible.builtin.set_fact:
+        ssh_certificates_host_cert_present: "{{ ssh_certificates_host_cert_stat.stat.exists }}"
+
+    - name: Look for the installed KRL
+      ansible.builtin.stat:
+        path: "{{ ssh_certificates_krl_file }}"
+      register: ssh_certificates_krl_stat
+
+    - name: Look for the revocation list the KRL was built from
+      ansible.builtin.stat:
+        path: "{{ ssh_certificates_krl_spec_file }}"
+      register: ssh_certificates_krl_spec_stat
+
+    - name: Read the revocation list the KRL was built from
+      ansible.builtin.slurp:
+        src: "{{ ssh_certificates_krl_spec_file }}"
+      register: ssh_certificates_krl_spec_installed
+      when: ssh_certificates_krl_spec_stat.stat.exists
+
+    # ssh-keygen -Q exits 0 (not revoked) or 1 (revoked) for a readable KRL, 255 otherwise.
+    - name: Check the installed KRL
+      ansible.builtin.command:
+        argv: [ssh-keygen, -Q, -f, "{{ ssh_certificates_krl_file }}", "{{ ssh_certificates_tmp.path }}/ca_keys"]
+      register: ssh_certificates_krl_installed_check
+      check_mode: false
+      changed_when: false
+      failed_when: false
+      when: ssh_certificates_krl_stat.stat.exists
+
+    # The KRL embeds its build time, so it is rebuilt only when the revocation list
+    # changed or the installed KRL is missing or unreadable.
+    - name: Decide whether the KRL needs a rebuild
+      ansible.builtin.set_fact:
+        ssh_certificates_krl_spec: "{{ lookup('ansible.builtin.template', 'revoked_keys.spec.j2') }}"
+        ssh_certificates_krl_rebuild: >-
+          {{ not ssh_certificates_krl_stat.stat.exists
+             or ssh_certificates_krl_installed_check.rc not in [0, 1]
+             or not ssh_certificates_krl_spec_stat.stat.exists
+             or (ssh_certificates_krl_spec_installed.content | b64decode)
+                != lookup('ansible.builtin.template', 'revoked_keys.spec.j2') }}
+
+    # All checks passed. The first change on the host follows.
+    - name: Install the trusted user CA keys
+      ansible.builtin.copy:
+        dest: "{{ ssh_certificates_user_ca_keys_file }}"
+        content: "{{ ssh_certificates_user_ca_keys | join('\n') }}\n"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Create the principals directory
+      ansible.builtin.file:
+        path: "{{ ssh_certificates_principals_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Map the owner and Semaphore principals to the account
+      ansible.builtin.template:
+        src: auth_principals.j2
+        dest: "{{ ssh_certificates_principals_dir }}/{{ ssh_certificates_account }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Rebuild the KRL
+      when: ssh_certificates_krl_rebuild | bool
+      block:
+        - name: Stage the revocation list
+          ansible.builtin.copy:
+            dest: "{{ ssh_certificates_tmp.path }}/krl.spec"
+            content: "{{ ssh_certificates_krl_spec }}"
+            mode: "0600"
+          check_mode: false
+          changed_when: false
+          diff: false
+
+        # -s none: serials and key IDs apply to certificates of any CA.
+        - name: Build the candidate KRL
+          ansible.builtin.command:
+            argv: [ssh-keygen, -k, -s, none, -f, "{{ ssh_certificates_tmp.path }}/krl", "{{ ssh_certificates_tmp.path }}/krl.spec"]
+          register: ssh_certificates_krl_build
+          check_mode: false
+          changed_when: false
+          failed_when: false
+
+        - name: Check the candidate KRL
+          ansible.builtin.command:
+            argv: [ssh-keygen, -Q, -f, "{{ ssh_certificates_tmp.path }}/krl", "{{ ssh_certificates_tmp.path }}/ca_keys"]
+          register: ssh_certificates_krl_candidate_check
+          check_mode: false
+          changed_when: false
+          failed_when: false
+          when: ssh_certificates_krl_build.rc == 0
+
+        - name: Refuse a revocation list that does not give a valid KRL
+          ansible.builtin.assert:
+            that:
+              - ssh_certificates_krl_build.rc == 0
+              - ssh_certificates_krl_candidate_check.rc in [0, 1]
+            fail_msg: >-
+              The revocation list (ssh_certificates_revoked) did not give a valid KRL, so the
+              installed KRL, the drop-in and sshd were left unchanged.
+              {{ ssh_certificates_krl_build.stderr }} {{ ssh_certificates_krl_candidate_check.stderr | default('') }}
+            quiet: true
+
+        - name: Install the KRL
+          ansible.builtin.copy:
+            src: "{{ ssh_certificates_tmp.path }}/krl"
+            dest: "{{ ssh_certificates_krl_file }}"
+            remote_src: true
+            owner: root
+            group: root
+            mode: "0644"
+
+        - name: Record the revocation list the KRL was built from
+          ansible.builtin.copy:
+            dest: "{{ ssh_certificates_krl_spec_file }}"
+            content: "{{ ssh_certificates_krl_spec }}"
+            owner: root
+            group: root
+            mode: "0644"
+
+    # In --check the KRL was not installed, so the checked candidate stands in for it.
+    - name: Check the KRL sshd will read
+      ansible.builtin.command:
+        argv: [ssh-keygen, -Q, -f, "{{ ssh_certificates_krl_file }}", "{{ ssh_certificates_tmp.path }}/ca_keys"]
+      register: ssh_certificates_krl_final_check
+      check_mode: false
+      changed_when: false
+      failed_when: false
+      when: not (ansible_check_mode and ssh_certificates_krl_rebuild | bool)
+
+    - name: Confirm the KRL for RevokedKeys
+      ansible.builtin.set_fact:
+        ssh_certificates_krl_confirmed: >-
+          {{ (ssh_certificates_krl_final_check.rc | default(-1)) in [0, 1]
+             or (ansible_check_mode and ssh_certificates_krl_rebuild | bool
+                 and (ssh_certificates_krl_candidate_check.rc | default(-1)) in [0, 1]) }}
+
+    - name: Refuse to continue without a valid KRL
+      ansible.builtin.assert:
+        that: ssh_certificates_krl_confirmed | bool
+        fail_msg: >-
+          The installed revocation list {{ ssh_certificates_krl_file }} is not a valid KRL, so the
+          drop-in and sshd were left unchanged. {{ ssh_certificates_krl_final_check.stderr | default('') }}
+        quiet: true
+
+    - name: Look for the current drop-in
+      ansible.builtin.stat:
+        path: "{{ ssh_certificates_dropin }}"
+      register: ssh_certificates_dropin_stat
+
+    - name: Keep a copy of the current drop-in
+      ansible.builtin.copy:
+        src: "{{ ssh_certificates_dropin }}"
+        dest: "{{ ssh_certificates_tmp.path }}/dropin.previous"
+        remote_src: true
+        mode: "0600"
+      check_mode: false
+      changed_when: false
+      diff: false
+      when: ssh_certificates_dropin_stat.stat.exists
+
+    - name: Write and check the certificate drop-in
+      block:
+        # validate checks the drop-in on its own; the full configuration is checked next.
+        - name: Write the certificate drop-in
+          ansible.builtin.template:
+            src: ssh-certificates.conf.j2
+            dest: "{{ ssh_certificates_dropin }}"
+            owner: root
+            group: root
+            mode: "0644"
+            validate: "/usr/sbin/sshd -t -f %s"
+          register: ssh_certificates_dropin_write
+
+        - name: Check the full sshd configuration
+          ansible.builtin.command: /usr/sbin/sshd -t
+          check_mode: false
+          changed_when: false
+
+        # In --check the drop-in was not written, so sshd -T would show the old values.
+        - name: Read the effective sshd configuration
+          ansible.builtin.command: /usr/sbin/sshd -T
+          register: ssh_certificates_sshd_effective
+          changed_when: false
+          when: not ansible_check_mode
+
+        # sshd takes the first value of a keyword: one set earlier in sshd_config, or the
+        # drop-in ending up inside a Match block, shows here as a different value. Keywords
+        # are matched without case (OpenSSH 10 prints them in CamelCase), values exactly.
+        - name: Check sshd uses the drop-in's values
+          vars:
+            ssh_certificates_expected:
+              trustedusercakeys: "{{ ssh_certificates_user_ca_keys_file }}"
+              authorizedprincipalsfile: "{{ ssh_certificates_principals_dir }}/%u"
+              revokedkeys: "{{ ssh_certificates_krl_file }}"
+          ansible.builtin.assert:
+            that:
+              - ssh_certificates_sshd_effective.stdout is search('(?m)^(?i:' ~ item.key ~ ') ' ~ (item.value | regex_escape) ~ '$')
+            fail_msg: >-
+              sshd -T does not show the drop-in's value for {{ item.key }} ({{ item.value }}):
+              {{ ssh_certificates_sshd_effective.stdout_lines | select('match', '(?i)' ~ item.key ~ ' ') | list }}.
+              Another file sets it first, or the drop-in is inside a Match block.
+            quiet: true
+          loop: >-
+            {{ ssh_certificates_expected | dict2items
+               + ([{'key': 'hostcertificate', 'value': ssh_certificates_host_certificate_file}]
+                  if ssh_certificates_host_cert_present | bool else []) }}
+          loop_control:
+            label: "{{ item.key }}"
+          when: not ansible_check_mode
+
+      rescue:
+        - name: Restore the previous drop-in
+          ansible.builtin.copy:
+            src: "{{ ssh_certificates_tmp.path }}/dropin.previous"
+            dest: "{{ ssh_certificates_dropin }}"
+            remote_src: true
+            owner: root
+            group: root
+            mode: "0644"
+          when:
+            - ssh_certificates_dropin_write is changed
+            - ssh_certificates_dropin_stat.stat.exists
+
+        - name: Remove the rejected new drop-in
+          ansible.builtin.file:
+            path: "{{ ssh_certificates_dropin }}"
+            state: absent
+          when:
+            - ssh_certificates_dropin_write is changed
+            - not ssh_certificates_dropin_stat.stat.exists
+
+        - name: Stop after the rejected drop-in
+          ansible.builtin.fail:
+            msg: >-
+              The certificate drop-in was rejected; the previous drop-in was restored (or kept,
+              if the new one was never written) and sshd was not reloaded. Failed: {{ ansible_failed_task.name }}:
+              {{ ansible_failed_result.msg | default('') }} {{ ansible_failed_result.stderr | default('') }}
+
+    # A direct task, not a handler: the reload must follow the checks above, and a
+    # handler notified by the write would still run when a caller rescues the failure.
+    - name: Reload sshd so new connections use the drop-in
+      ansible.builtin.systemd:
+        name: sshd
+        state: reloaded
+      when: ssh_certificates_dropin_write is changed and not ansible_check_mode  # noqa: no-handler
+
+  always:
+    - name: Remove the temporary directory
+      ansible.builtin.file:
+        path: "{{ ssh_certificates_tmp.path }}"
+        state: absent
+      check_mode: false
+      changed_when: false
+      when: ssh_certificates_tmp.path is defined

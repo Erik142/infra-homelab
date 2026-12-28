@@ -23,6 +23,10 @@ security_ssh_login_notify_enabled: true
 # Sources that never trigger the login email: loopback plus the fail2ban
 # ignore list (the same private networks and the edge host).
 security_ssh_login_notify_ignore: "{{ ['127.0.0.0/8'] + security_fail2ban_ignoreip }}"
+# Break-glass keys (FR-36): a login with one of them is mailed from any source,
+# the ignore list notwithstanding, and marked break-glass. Each entry is an
+# OpenSSH public key line (the comment is dropped) or a "SHA256:..." fingerprint.
+security_ssh_login_notify_break_glass_keys: []
 # Send the login mail's HTML part to hush (HUSH_HTML), with the hush-style template
 # (attribute-free; hush keeps only text-structure tags). Off keeps the card template
 # and the text-only hush path the NAS and ci already run.

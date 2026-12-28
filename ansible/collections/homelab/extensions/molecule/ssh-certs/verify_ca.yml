@@ -1,0 +1,611 @@
+---
+# Verify the CA (T-06; reqs/ssh-certificates-step-ca.md FR-01..09, 12, 42, 43, 49,
+# 51..56, 64). The running step-ca is the one converge_ca.yml deployed with the step_ca
+# role: real ca.json, real templates, the image's step-ca binary. Every refusal is
+# checked for its reason (CLI output or the CA's journal), not only for a failure.
+# The play ends with the CA and the fake issuer up, as the later verify playbooks need.
+- name: Verify the CA
+  hosts: all
+  become: true
+  gather_facts: false
+  tags: [always]
+  vars:
+    v_dir: /root/ssh-certs-ca-verify
+    v_data: /mnt/containers/step-ca
+    v_passwords: /etc/step-ca
+    v_ceremony: /root/ssh-certs-ceremony
+    v_root: "{{ v_data }}/certs/root_ca.crt"
+    v_ca: https://127.0.0.1:9000
+    v_cas: "--ca-url={{ v_ca }} --root={{ v_root }}"
+    v_new_key: --kty=OKP --crv=Ed25519 --no-password --insecure --no-agent --force
+    v_sem: "--provisioner=semaphore --provisioner-password-file={{ v_ceremony }}/vault-ops/semaphore_provisioner.password"
+    v_bs: "--provisioner=host-bootstrap --provisioner-password-file={{ v_ceremony }}/onepassword-only/host_bootstrap_provisioner.password"
+    v_owner_email: owner@molecule.test
+    # BR-11 rows (nas LAN, MikroTik ZeroTier address) plus the scenario's Mac /32.
+    v_owner_source_address: 10.10.0.0/16,10.243.163.88/32,10.243.99.9/32
+    v_semaphore_source_address: 62.238.112.178/32,10.243.25.185/32,172.29.30.0/24
+    v_edge_names: [edge.de.int.wahlberger.dev., edge.de.int.wahlberger.dev, 10.243.203.116]
+    v_refused: /usr/local/bin/molecule-expect-refused
+    # nas' firewall_rich_rules reads the restic_server role default (not in this play).
+    restic_server_port: 8000
+  tasks:
+    # ------------------------------------------------------------------- setup
+    - name: Create the verify directory
+      ansible.builtin.file:
+        path: "{{ v_dir }}"
+        state: directory
+        mode: "0700"
+
+    - name: Install the refusal checker
+      ansible.builtin.copy:
+        src: ca/expect-refused
+        dest: "{{ v_refused }}"
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Wait until the CA answers
+      ansible.builtin.uri:
+        url: "{{ v_ca }}/health"
+        ca_path: "{{ v_root }}"
+      register: v_health
+      retries: 30
+      delay: 1
+      until: v_health.status | default(0) == 200
+
+    - name: Read the rendered ca.json
+      ansible.builtin.slurp:
+        src: "{{ v_data }}/config/ca.json"
+      register: v_ca_json_raw
+
+    - name: Keep ca.json
+      ansible.builtin.set_fact:
+        v_ca_json: "{{ v_ca_json_raw.content | b64decode | from_json }}"
+
+    # ----------------------------------------------------- provisioners (FR-52)
+    - name: List the provisioners with the step CLI
+      ansible.builtin.command: "step ca provisioner list {{ v_cas }}"
+      register: v_prov_list
+      changed_when: false
+
+    - name: Test_ca_provisioners_exact - four provisioners, each with its templates, no remote admin (FR-52)
+      vars:
+        v_prov: "{{ v_prov_list.stdout | from_json }}"
+        v_conf: "{{ v_ca_json.authority.provisioners }}"
+        v_tpl: "{{ v_data }}/templates/"
+      ansible.builtin.assert:
+        that:
+          - v_prov | map(attribute='type') | list == ['OIDC', 'JWK', 'JWK', 'SSHPOP']
+          - v_prov | map(attribute='name') | list == ['owner', 'semaphore', 'host-bootstrap', 'sshpop']
+          - v_conf | map(attribute='name') | list == ['owner', 'semaphore', 'host-bootstrap', 'sshpop']
+          - v_ca_json.authority.enableAdmin == false
+          - v_conf[0].options.ssh.templateFile == v_tpl ~ 'owner-ssh.tpl'
+          - v_conf[1].options.ssh.templateFile == v_tpl ~ 'semaphore-ssh.tpl'
+          - v_conf[2].options.ssh.templateFile == v_tpl ~ 'host-bootstrap-ssh.tpl'
+          - v_conf[:3] | map(attribute='options.x509.templateFile') | unique | list == [v_tpl ~ 'deny-x509.tpl']
+          - v_conf[3].options is not defined
+          - v_prov | selectattr('state', 'defined') | selectattr('state', 'equalto', 'Uninitialized') | list == []
+        fail_msg: "{{ v_prov | map(attribute='name') | list }} / {{ v_conf }}"
+
+    - name: Test_oidc_owner_not_admin - the owner provisioner has no admins (FR-54)
+      ansible.builtin.assert:
+        that:
+          - v_ca_json.authority.provisioners[0].admins == []
+          - v_ca_json.authority.provisioners[0].domains == []
+        fail_msg: "{{ v_ca_json.authority.provisioners[0] | to_json }}"
+
+    # ------------------------------------------------- owner certificates (OIDC)
+    - name: Mint an owner token
+      ansible.builtin.command: molecule-owner-token
+      register: v_token
+      changed_when: false
+
+    - name: Get an owner certificate, asking for principals semaphore, root and the account
+      ansible.builtin.command: >-
+        step ssh certificate {{ v_owner_email }} {{ v_dir }}/owner --token={{ v_token.stdout }}
+        --principal=semaphore --principal=root --principal=erikwahlberger {{ v_new_key }} {{ v_cas }}
+      changed_when: false
+
+    - name: Inspect the owner certificate and the active user CA key
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          molecule-certinfo {{ v_dir }}/owner-cert.pub
+          ssh-keygen -lf {{ v_data }}/certs/ssh_user_ca_key.pub | cut -d' ' -f2
+        executable: /bin/bash
+      register: v_owner
+      changed_when: false
+
+    - name: Test_owner_cert_contents - user, [owner], key ID email, 12 h, source-address (FR-06, FR-49)
+      vars:
+        v_cert: "{{ v_owner.stdout_lines[0] | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - v_cert.type == 'user'
+          - v_cert.key_type == 'ssh-ed25519-cert-v01@openssh.com'
+          - v_cert.key_id == v_owner_email
+          - v_cert.principals == ['owner']
+          - v_cert.critical_options | list == ['source-address']
+          - v_cert.critical_options['source-address'] == v_owner_source_address
+          - v_cert.valid_seconds >= 12 * 3600 - 60
+          - v_cert.valid_seconds <= 12 * 3600 + 120
+          - v_cert.ca_fingerprint == v_owner.stdout_lines[1]
+        fail_msg: "{{ v_cert | to_json }}"
+
+    - name: Test_oidc_cert_only_owner_principal - requested semaphore, root and the account; got owner (FR-08)
+      ansible.builtin.assert:
+        that: (v_owner.stdout_lines[0] | from_json).principals == ['owner']
+
+    # Tokens are single-use (jti): one per request.
+    - name: Mint owner tokens for the 13 h, host certificate and X.509 requests
+      ansible.builtin.command: molecule-owner-token
+      loop: [validity, host, x509]
+      register: v_tokens
+      changed_when: false
+
+    - name: Mint the refused tokens (other subject, email not verified, other email, other audience)
+      ansible.builtin.command: "molecule-owner-token {{ item }}"
+      loop:
+        - other-subject-9999 true
+        - molecule-owner-sub-0001 false
+        - molecule-owner-sub-0001 true intruder@molecule.test
+        - molecule-owner-sub-0001 true owner@molecule.test other-client
+      register: v_bad_tokens
+      changed_when: false
+
+    - name: Test_oidc_foreign_subject_refused - no certificate for them (FR-07)
+      ansible.builtin.command:
+        argv: >-
+          {{ [v_refused, item.1, 'step', 'ssh', 'certificate', v_owner_email, v_dir ~ '/refused',
+              '--token=' ~ item.0.stdout] + (v_new_key ~ ' ' ~ v_cas).split() }}
+      loop: "{{ v_bad_tokens.results | zip(['token subject is not the owner', 'email is not verified',
+                'token email is not the owner', 'invalid token|audience|aud']) | list }}"
+      loop_control:
+        label: "{{ item.0.item }}"
+      changed_when: false
+
+    - name: Test_oidc_validity_over_12h_refused - 13 h refused (FR-09; no request gave 12 h above)
+      ansible.builtin.command: >-
+        {{ v_refused }} 'greater than maximum accepted duration'
+        step ssh certificate {{ v_owner_email }} {{ v_dir }}/refused --token={{ v_tokens.results[0].stdout }}
+        --not-after=13h {{ v_new_key }} {{ v_cas }}
+      changed_when: false
+
+    - name: Test_oidc_denies_host_cert - a host certificate with an owner token is refused (FR-55)
+      ansible.builtin.command: >-
+        {{ v_refused }} 'type does not match|only user certificates'
+        step ssh certificate edge.de.int.wahlberger.dev {{ v_dir }}/refused --host
+        --principal=edge.de.int.wahlberger.dev --token={{ v_tokens.results[1].stdout }} {{ v_new_key }} {{ v_cas }}
+      changed_when: false
+
+    # --------------------------------------------- Semaphore provisioner (FR-12)
+    - name: Get a Semaphore certificate, asking for key ID whatever and principals owner and root
+      ansible.builtin.command: >-
+        step ssh certificate whatever {{ v_dir }}/semaphore {{ v_sem }}
+        --principal=owner --principal=root {{ v_new_key }} {{ v_cas }}
+      changed_when: false
+
+    - name: Inspect the Semaphore certificate
+      ansible.builtin.command: "molecule-certinfo {{ v_dir }}/semaphore-cert.pub"
+      register: v_sem_cert
+      changed_when: false
+
+    - name: Test_semaphore_provisioner_limits - template values win over the request (FR-10, FR-11, FR-12)
+      vars:
+        v_cert: "{{ v_sem_cert.stdout | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - v_cert.type == 'user'
+          - v_cert.key_id == 'semaphore'
+          - v_cert.principals == ['semaphore']
+          - v_cert.critical_options | list == ['source-address']
+          - v_cert.critical_options['source-address'] == v_semaphore_source_address
+          - v_cert.valid_seconds >= 3600 - 60
+          - v_cert.valid_seconds <= 3600 + 120
+        fail_msg: "{{ v_cert | to_json }}"
+
+    - name: Test_semaphore_provisioner_limits - 61 min and a host certificate are refused (FR-12)
+      ansible.builtin.command: "{{ v_refused }} {{ item }}"
+      loop:
+        - >-
+          'greater than maximum accepted duration' step ssh certificate whatever {{ v_dir }}/refused
+          {{ v_sem }} --not-after=61m {{ v_new_key }} {{ v_cas }}
+        - >-
+          'semaphore provisioner: only user certificates' step ssh certificate edge.de.int.wahlberger.dev
+          {{ v_dir }}/refused --host --principal=edge.de.int.wahlberger.dev {{ v_sem }} {{ v_new_key }} {{ v_cas }}
+      changed_when: false
+
+    # ----------------------------------------- host bootstrap provisioner (FR-56)
+    - name: Get a host certificate for edge's names (trailing dot and IP included)
+      ansible.builtin.command: >-
+        step ssh certificate {{ v_edge_names[0] }} {{ v_dir }}/host --host
+        {{ v_edge_names | map('regex_replace', '^', '--principal=') | join(' ') }}
+        {{ v_bs }} {{ v_new_key }} {{ v_cas }}
+      changed_when: false
+
+    - name: Inspect the host certificate and the active host CA key
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          molecule-certinfo {{ v_dir }}/host-cert.pub
+          ssh-keygen -lf {{ v_data }}/certs/ssh_host_ca_key.pub | cut -d' ' -f2
+        executable: /bin/bash
+      register: v_host
+      changed_when: false
+
+    - name: Test_bootstrap_provisioner_limits - one host's names give one 30 d host certificate (FR-56, BR-12)
+      vars:
+        v_cert: "{{ v_host.stdout_lines[0] | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - v_cert.type == 'host'
+          - v_cert.principals == v_edge_names
+          - v_cert.valid_seconds >= 720 * 3600 - 60
+          - v_cert.valid_seconds <= 720 * 3600 + 120
+          - v_cert.ca_fingerprint == v_host.stdout_lines[1]
+        fail_msg: "{{ v_cert | to_json }}"
+
+    - name: Test_bootstrap_provisioner_limits - user certificate, foreign names, two hosts, 31 d refused (FR-56)
+      ansible.builtin.command: "{{ v_refused }} {{ item }}"
+      loop:
+        - >-
+          'bootstrap provisioner: only host certificates' step ssh certificate owner {{ v_dir }}/refused
+          --principal=owner {{ v_bs }} {{ v_new_key }} {{ v_cas }}
+        - >-
+          'principal \"?evil\.example\"? not allowed' step ssh certificate evil.example {{ v_dir }}/refused
+          --host --principal=evil.example {{ v_bs }} {{ v_new_key }} {{ v_cas }}
+        - >-
+          'principal \"?10\.243\.203\.117\"? not allowed' step ssh certificate edge.de.int.wahlberger.dev
+          {{ v_dir }}/refused --host --principal=edge.de.int.wahlberger.dev --principal=10.243.203.117
+          {{ v_bs }} {{ v_new_key }} {{ v_cas }}
+        - >-
+          'principals of more than one host' step ssh certificate edge.de.int.wahlberger.dev
+          {{ v_dir }}/refused --host --principal=edge.de.int.wahlberger.dev --principal=nas.de.int.wahlberger.dev
+          {{ v_bs }} {{ v_new_key }} {{ v_cas }}
+        - >-
+          'greater than maximum accepted duration' step ssh certificate edge.de.int.wahlberger.dev
+          {{ v_dir }}/refused --host --principal=edge.de.int.wahlberger.dev --not-after=721h
+          {{ v_bs }} {{ v_new_key }} {{ v_cas }}
+      changed_when: false
+
+    # The renewal timer (T-08) relies on this: SSHPOP renews a bootstrap-issued certificate.
+    - name: Renew the bootstrap host certificate through SSHPOP
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          cp {{ v_dir }}/host-cert.pub {{ v_dir }}/host-cert.orig
+          step ssh renew {{ v_dir }}/host-cert.pub {{ v_dir }}/host --force {{ v_cas }}
+          molecule-certinfo {{ v_dir }}/host-cert.orig
+          molecule-certinfo {{ v_dir }}/host-cert.pub
+        executable: /bin/bash
+      register: v_renew
+      changed_when: false
+
+    - name: SSHPOP renews it with the same principals and window and a new serial (FR-28 mechanism)
+      vars:
+        v_old: "{{ v_renew.stdout_lines[-2] | from_json }}"
+        v_new: "{{ v_renew.stdout_lines[-1] | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - v_new.type == 'host'
+          - v_new.principals == v_old.principals
+          - v_new.serial != v_old.serial
+          - (v_new.valid_seconds - v_old.valid_seconds) | abs <= 120
+        fail_msg: "{{ v_old }} / {{ v_new }}"
+
+    # ------------------------------------------------------------ X.509 (FR-53)
+    - name: Test_provisioners_deny_x509 - X.509 through each JWK and the OIDC provisioner is refused (FR-53)
+      ansible.builtin.command: "{{ v_refused }} 'X.509 issuance is disabled' {{ item }}"
+      loop:
+        - "step ca certificate x.example {{ v_dir }}/x1.crt {{ v_dir }}/x1.key {{ v_sem }} {{ v_cas }} --force"
+        - "step ca certificate x.example {{ v_dir }}/x2.crt {{ v_dir }}/x2.key {{ v_bs }} {{ v_cas }} --force"
+        - "step ca certificate {{ v_owner_email }} {{ v_dir }}/x3.crt {{ v_dir }}/x3.key --token={{ v_tokens.results[2].stdout }} {{ v_cas }} --force"
+      loop_control:
+        label: "{{ item.split()[5:7] | join(' ') }}"
+      changed_when: false
+
+    # The CLI will not mint an SSHPOP token for X.509, so post a CSR with an SSHPOP token.
+    - name: Post an X.509 sign request with an SSHPOP token
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          cd {{ v_dir }}
+          step ca token 1 --ssh --revoke --sshpop-cert host-cert.pub --sshpop-key host {{ v_cas }} > sshpop.tok
+          step certificate create x.example x4.csr x4.key --csr --no-password --insecure --force >/dev/null
+          python3 -I -c 'import json, sys; print(json.dumps({"csr": open(sys.argv[1]).read(), "ott": open(sys.argv[2]).read().strip()}))' \
+            x4.csr sshpop.tok > x4.json
+          {{ v_refused }} 'AuthorizeSign not implemented|not implemented' \
+            curl -fsS --cacert {{ v_root }} -H 'Content-Type: application/json' --data @x4.json {{ v_ca }}/1.0/sign
+        executable: /bin/bash
+      changed_when: false
+
+    # --------------------------------------------------- key material (FR-02, 03)
+    - name: List the CA's files and password files
+      ansible.builtin.find:
+        paths: ["{{ v_data }}", "{{ v_passwords }}"]
+        recurse: true
+        hidden: true
+        file_type: file
+        excludes: ["*.vlog", "*.sst", "MANIFEST", "KEYREGISTRY", "*.mem", "LOCK", "DISCARD"]
+      register: v_files
+
+    - name: Find the files that hold a private key
+      ansible.builtin.command:
+        argv: [grep, -rlE, "PRIVATE KEY-----", "{{ v_data }}", "{{ v_passwords }}"]
+      register: v_key_files
+      changed_when: false
+      failed_when: v_key_files.rc not in [0, 1]
+
+    - name: Check each key file is password-encrypted, and no root or standby key is on the host
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          for f in {{ v_data }}/secrets/*; do
+            grep -qE '^(-----BEGIN ENCRYPTED PRIVATE KEY-----|Proc-Type: 4,ENCRYPTED)$' "$f" || { echo "NOT ENCRYPTED: $f"; exit 1; }
+          done
+          for k in root_ca ssh_user_ca_standby ssh_host_ca_standby; do
+            # The longest base64 line of the key: unique, never a short tail like "==".
+            body=$(python3 -I -c 'import sys; print(max((l.strip() for l in open(sys.argv[1]) if "-----" not in l and ":" not in l), key=len))' \
+              {{ v_ceremony }}/onepassword-only/$k.key)
+            [ "$(printf %s "$body" | wc -c)" -ge 40 ] || { echo "no key body in $k"; exit 1; }
+            if grep -rqF -- "$body" {{ v_data }} {{ v_passwords }} /etc/containers /etc/systemd; then echo "FOUND $k"; exit 1; fi
+          done
+          echo ok
+        executable: /bin/bash
+      register: v_encrypted
+      changed_when: false
+
+    - name: Test_ca_keys_encrypted_at_rest - three encrypted keys, three passwords, no root or standby key (FR-02, FR-03)
+      ansible.builtin.assert:
+        that:
+          - >-
+            v_key_files.stdout_lines | sort ==
+            [v_data ~ '/secrets/intermediate_ca_key', v_data ~ '/secrets/ssh_host_ca_key', v_data ~ '/secrets/ssh_user_ca_key']
+          - v_encrypted.stdout == 'ok'
+          - >-
+            v_files.files | map(attribute='path') | select('match', v_passwords ~ '/') | sort ==
+            [v_passwords ~ '/intermediate_ca.password', v_passwords ~ '/ssh_host_ca.password', v_passwords ~ '/ssh_user_ca.password']
+          - v_files.files | selectattr('path', 'match', v_passwords ~ '/|' ~ v_data ~ '/secrets/') | map(attribute='mode') | unique | list == ['0440']
+          - v_files.files | selectattr('path', 'match', v_passwords ~ '/|' ~ v_data ~ '/secrets/') | map(attribute='pw_name') | unique | list == ['root']
+        fail_msg: "{{ v_key_files.stdout_lines }} {{ v_encrypted.stdout }} {{ v_files.files | map(attribute='path') | list }}"
+
+    # ---------------------------------------------------------- backups (FR-42, 43)
+    - name: Look for the key passwords below the btrbk sources
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          mkdir -p /mnt/data
+          if grep -rqF -f {{ v_passwords }}/intermediate_ca.password -f {{ v_passwords }}/ssh_user_ca.password \
+              -f {{ v_passwords }}/ssh_host_ca.password /mnt/containers /mnt/data; then echo found; else echo none; fi
+        executable: /bin/bash
+      register: v_pw_in_backup
+      changed_when: false
+
+    - name: Test_btrbk_snapshot_has_ca_without_passwords - CA data in a btrbk source, passwords in none (FR-42, FR-43)
+      vars:
+        v_sources: "{{ btrbk_sources | map(attribute='path') | list }}"
+      ansible.builtin.assert:
+        that:
+          - "'/mnt/containers' in v_sources"
+          - >-
+            v_files.files | map(attribute='path')
+            | select('match', v_data ~ '/(config/ca\.json|certs/root_ca\.crt|secrets/ssh_user_ca_key)$') | list | length == 3
+          - v_pw_in_backup.stdout == 'none'
+          - v_sources | select('match', '^/etc') | list == []
+        fail_msg: "{{ v_sources }} {{ v_pw_in_backup.stdout }}"
+
+    - name: Read the rendered Quadlet
+      ansible.builtin.slurp:
+        src: /etc/containers/systemd/step-ca.container
+      register: v_quadlet
+
+    - name: Read the running CA process
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          pid=$(systemctl show -p MainPID --value step-ca.service)
+          grep -E '^(Uid|Gid|CapEff|CapBnd|NoNewPrivs):' /proc/$pid/status
+        executable: /bin/bash
+      register: v_proc
+      changed_when: false
+
+    - name: Test_ca_container_hardening - host network, non-root, no privileges, pinned image (FR-51)
+      vars:
+        v_text: "{{ v_quadlet.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - v_text is search('(?m)^Network=host$')
+          - v_text is search('(?m)^User=467$')
+          - v_text is search('(?m)^NoNewPrivileges=true$')
+          - v_text is search('(?m)^DropCapability=ALL$')
+          - v_text is search('(?m)^Image=\S+@sha256:[0-9a-f]{64}$')
+          - v_text is not search('(?m)^(PublishPort|Secret|AddCapability)=')
+          - v_proc.stdout is search('(?m)^Uid:\s+467\s+467\s+467\s+467$')
+          - v_proc.stdout is search('(?m)^CapEff:\s+0+$')
+          - v_proc.stdout is search('(?m)^CapBnd:\s+0+$')
+          - v_proc.stdout is search('(?m)^NoNewPrivs:\s+1$')
+        fail_msg: "{{ v_text }} {{ v_proc.stdout }}"
+
+    # ---------------------------------------------------------- firewall (FR-01)
+    - name: Test_ca_refuses_foreign_source - rich rules for exactly the two subnets, port opened nowhere else (FR-01)
+      vars:
+        step_ca_enabled: true
+        v_rules: "{{ firewall_rich_rules + firewall_extra_rich_rules }}"
+      ansible.builtin.assert:
+        that:
+          - >-
+            v_rules | select('search', 'port="9000"') | list ==
+            ['rule family="ipv4" source address="10.10.0.0/16" port port="9000" protocol="tcp" accept',
+             'rule family="ipv4" source address="10.243.0.0/16" port port="9000" protocol="tcp" accept']
+          - firewall_allowed_ports | select('search', '^9000') | list == []
+        fail_msg: "{{ v_rules | to_json }}"
+
+    - name: Without step_ca_enabled the CA port has no rule
+      vars:
+        step_ca_enabled: false
+      ansible.builtin.assert:
+        that: (firewall_rich_rules + firewall_extra_rich_rules) | select('search', 'port="9000"') | list == []
+
+    # ------------------------------------------------- unit failure mail (FR-04)
+    - name: Kill the CA process
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          : > /var/log/molecule-notify-failure.log
+          systemctl kill --signal=SIGKILL step-ca.service
+        executable: /bin/bash
+      changed_when: true
+
+    - name: Wait for the failure hook
+      ansible.builtin.command: cat /var/log/molecule-notify-failure.log
+      register: v_notify
+      retries: 30
+      delay: 1
+      until: v_notify.stdout is search('crash-threshold step-ca\.service')
+      changed_when: false
+
+    - name: Wait until the CA has restarted
+      ansible.builtin.uri:
+        url: "{{ v_ca }}/health"
+        ca_path: "{{ v_root }}"
+      register: v_health
+      retries: 40
+      delay: 1
+      until: v_health.status | default(0) == 200
+
+    - name: Read the CA unit's OnFailure=
+      ansible.builtin.systemd_service:
+        name: step-ca.service
+      register: v_onfailure
+
+    - name: Test_ca_unit_failure_notifies - notify-failure@step-ca.service ran, unit in nas' hush list (FR-04)
+      vars:
+        step_ca_enabled: true
+      ansible.builtin.assert:
+        that:
+          - v_onfailure.status.OnFailure == 'notify-failure@step-ca.service.service'
+          - v_notify.stdout is search('crash-threshold step-ca\.service')
+          - "'step-ca.service' in hush_recovery_units"
+          - hush_recovery_units | select('search', 'watchdog') | list == []
+        fail_msg: "{{ v_onfailure.status.OnFailure }} {{ v_notify.stdout }} {{ hush_recovery_units }}"
+
+    # ------------------------------------------- OIDC reload watchdog (FR-64)
+    - name: Read the watchdog timer
+      ansible.builtin.systemd_service:
+        name: step-ca-reload-watchdog.timer
+      register: v_timer
+
+    - name: The watchdog timer is enabled, active and runs every 4 minutes
+      ansible.builtin.assert:
+        that:
+          - v_timer.status.ActiveState == 'active'
+          - v_timer.status.UnitFileState == 'enabled'
+          - v_timer.status.TimersCalendar is search('OnCalendar=\*-\*-\* \*:00/4:00')
+        fail_msg: "{{ v_timer.status | dict2items | selectattr('key', 'in', ['ActiveState', 'UnitFileState', 'TimersCalendar']) | to_json }}"
+
+    - name: Stop the issuer and restart the CA (Pocket ID down at CA start)
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          systemctl stop molecule-oidc.service
+          systemctl restart step-ca.service
+        executable: /bin/bash
+      changed_when: true
+
+    - name: Wait until the restarted CA answers
+      ansible.builtin.uri:
+        url: "{{ v_ca }}/health"
+        ca_path: "{{ v_root }}"
+      register: v_health
+      retries: 30
+      delay: 1
+      until: v_health.status | default(0) == 200
+
+    - name: Check the CA state while the issuer is down
+      ansible.builtin.shell:
+        cmd: |
+          set -uo pipefail
+          curl -fsS --cacert {{ v_root }} '{{ v_ca }}/provisioners?limit=100' \
+            | python3 -I -c 'import json, sys; print(" ".join(p["name"] for p in json.load(sys.stdin)["provisioners"] if p.get("state") == "Uninitialized"))'
+          step ssh certificate whatever {{ v_dir }}/sem-down1 {{ v_sem }} {{ v_new_key }} {{ v_cas }} >/dev/null 2>&1; echo "semaphore=$?"
+          step ssh certificate {{ v_owner_email }} {{ v_dir }}/owner-down --token="$(molecule-owner-token)" \
+            {{ v_new_key }} {{ v_cas }} >/dev/null 2>&1; echo "owner=$?"
+          systemctl start step-ca-reload-watchdog.service; echo "watchdog=$?"
+          curl -fsS --cacert {{ v_root }} '{{ v_ca }}/provisioners?limit=100' \
+            | python3 -I -c 'import json, sys; print(" ".join(p["name"] for p in json.load(sys.stdin)["provisioners"] if p.get("state") == "Uninitialized"))'
+          step ssh certificate whatever {{ v_dir }}/sem-down2 {{ v_sem }} {{ v_new_key }} {{ v_cas }} >/dev/null 2>&1; echo "semaphore=$?"
+        executable: /bin/bash
+      register: v_down
+      changed_when: false
+
+    - name: Issuer down - owner provisioner Uninitialized, Semaphore issues, watchdog reload is harmless
+      ansible.builtin.assert:
+        that:
+          - v_down.stdout_lines == ['owner', 'semaphore=0', 'owner=1', 'watchdog=0', 'owner', 'semaphore=0']
+        fail_msg: "{{ v_down.stdout_lines | to_json }}"
+
+    - name: Start the issuer again
+      ansible.builtin.systemd:
+        name: molecule-oidc.service
+        state: started
+
+    - name: Wait until the issuer answers
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8085/.well-known/openid-configuration
+      register: v_oidc
+      retries: 20
+      delay: 1
+      until: v_oidc.status | default(0) == 200
+
+    - name: Run the watchdog once (what its timer does) and log in again
+      ansible.builtin.shell:
+        cmd: |
+          set -uo pipefail
+          systemctl start step-ca-reload-watchdog.service; echo "watchdog=$?"
+          for i in $(seq 1 20); do
+            n=$(curl -fsS --cacert {{ v_root }} '{{ v_ca }}/provisioners?limit=100' \
+              | python3 -I -c 'import json, sys; print(sum(p.get("state") == "Uninitialized" for p in json.load(sys.stdin)["provisioners"]))') \
+              && [ "$n" = 0 ] && break
+            sleep 0.5
+          done
+          echo "uninitialized=${n:-unknown}"
+          step ssh certificate {{ v_owner_email }} {{ v_dir }}/owner-up --token="$(molecule-owner-token)" \
+            {{ v_new_key }} {{ v_cas }} >/dev/null 2>&1; echo "owner=$?"
+          step ssh certificate whatever {{ v_dir }}/sem-up {{ v_sem }} {{ v_new_key }} {{ v_cas }} >/dev/null 2>&1; echo "semaphore=$?"
+          journalctl -u step-ca-reload-watchdog.service -o cat -q | grep -c 'reloading step-ca.service' || true
+        executable: /bin/bash
+      register: v_up
+      changed_when: false
+
+    - name: Test_ca_reload_watchdog_recovers_oidc - owner certificates resume after one watchdog run (FR-64)
+      ansible.builtin.assert:
+        that:
+          - v_up.stdout_lines[:4] == ['watchdog=0', 'uninitialized=0', 'owner=0', 'semaphore=0']
+          - v_up.stdout_lines[4] | int >= 2
+        fail_msg: "{{ v_up.stdout_lines | to_json }}"
+
+    # ------------------------------------- enabled with an empty input (validate.yml)
+    - name: Run the role's input checks once per empty input (and once with none empty)
+      ansible.builtin.include_tasks: files/ca/validate-case.yml
+      loop: "{{ [''] + v_required }}"
+      loop_control:
+        loop_var: v_case
+      vars:
+        v_required: "{{ (lookup('ansible.builtin.file', lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY')
+                     ~ '/../roles/step_ca/vars/main.yml') | from_yaml).step_ca_required_inputs }}"
+
+    - name: Each empty input fails the run naming exactly that variable
+      vars:
+        # Extracted here, not in `that:` (conditionals decode the '\1' literal differently).
+        v_named: >-
+          {{ v_validate_results[1:] | map(attribute='msg')
+             | map('regex_replace', '^.*inputs are empty: ([a-z_]+)\. .*$', '\1') | list }}
+      ansible.builtin.assert:
+        that:
+          - v_validate_results | length == 22
+          - v_validate_results[0].msg is not search('inputs are empty')
+          - v_validate_results[0].msg != 'passed'
+          - >-
+            v_validate_results[1:] | rejectattr('msg', 'search', 'these inputs are empty: ') | list == []
+          - v_named == v_validate_results[1:] | map(attribute='case') | list
+        fail_msg: "{{ v_validate_results | to_json }}"

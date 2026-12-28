@@ -1,0 +1,15 @@
+# {{ ansible_managed }}
+# A certificate is valid 60 min and issued every 15 min, so Semaphore keeps working
+# through a CA outage of at least 45 min.
+[Unit]
+Description=Issue Semaphore's SSH certificate every 15 min
+
+[Timer]
+# At once when the timer starts (first deploy, every boot: the output dir is tmpfs),
+# then 15 min after each run.
+OnActiveSec=0
+OnUnitActiveSec=15min
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

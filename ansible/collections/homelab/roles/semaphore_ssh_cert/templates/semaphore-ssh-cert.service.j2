@@ -1,0 +1,24 @@
+# {{ ansible_managed }}
+# Issues Semaphore's SSH certificate (60 min, new Ed25519 key) and publishes it in
+# {{ semaphore_ssh_cert_output_dir }}. Oneshot: not in hush_recovery_units.
+[Unit]
+Description=Issue Semaphore's SSH certificate through step-ca
+Wants=network-online.target
+After=network-online.target
+OnFailure=notify-failure-immediate@%n.service
+
+[Service]
+Type=oneshot
+ExecStart={{ semaphore_ssh_cert_script }} {{ semaphore_ssh_cert_config_file }}
+# CA root, lock and step's own files.
+StateDirectory={{ semaphore_ssh_cert_state_dir | basename }}
+StateDirectoryMode=0700
+Environment=STEPPATH={{ semaphore_ssh_cert_state_dir }}/step
+TimeoutStartSec=5min
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+# "-": a missing output directory fails in the script with a message naming it, not in
+# the namespace setup (226/NAMESPACE).
+ReadWritePaths=-{{ semaphore_ssh_cert_output_dir }}

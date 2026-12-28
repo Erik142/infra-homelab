@@ -1,0 +1,62 @@
+---
+# One host verification of verify_e2e.yml: an OpenSSH client with StrictHostKeyChecking
+# yes, only the given known_hosts file, and the name exactly as written, connecting to a
+# test sshd. ssh stops at the host key check or fails authentication right after it
+# (PreferredAuthentications=none), so rc 255 with "Permission denied" means the host was
+# verified and "Host key verification failed" means it was not.
+#
+# Variables: hv_name (the connection name as written), hv_port, hv_kh (known_hosts file),
+# hv_expect: cert (verified by its certificate), key (verified by its plain key) or
+# refused; hv_reason (regex that must be in ssh's output when refused).
+- name: Probe the host key of {{ hv_name }}
+  ansible.builtin.command:
+    argv:
+      - ssh
+      - -o
+      - BatchMode=yes
+      - -o
+      - PreferredAuthentications=none
+      - -o
+      - StrictHostKeyChecking=yes
+      - -o
+      - "UserKnownHostsFile={{ hv_kh }}"
+      - -o
+      - GlobalKnownHostsFile=/dev/null
+      - -o
+      - CheckHostIP=no
+      - -o
+      - UpdateHostKeys=no
+      - -o
+      - ConnectTimeout=10
+      - -o
+      - LogLevel=DEBUG1
+      - -o
+      - "ProxyCommand=/usr/local/libexec/e2e-tcp-proxy.py 127.0.0.1 {{ hv_port }}"
+      - -l
+      - probe
+      - "{{ hv_name }}"
+      - "true"
+  register: hv_result
+  changed_when: false
+  failed_when: false
+
+- name: Check the probe's outcome for {{ hv_name }}
+  vars:
+    hv_verified_by: >-
+      {{ 'ED25519-CERT host certificate' if hv_expect == 'cert' else 'ED25519 host key' }}
+  ansible.builtin.assert:
+    that: >-
+      (hv_expect == 'refused'
+        and hv_result.rc == 255
+        and hv_result.stderr is search('Host key verification failed')
+        and (hv_reason | default('') | length == 0 or hv_result.stderr is search(hv_reason)))
+      or (hv_expect != 'refused'
+        and hv_result.rc == 255
+        and hv_result.stderr is search('Permission denied')
+        and hv_result.stderr is search("Host '" ~ (hv_name | regex_escape) ~ "' is known and matches the " ~ hv_verified_by)
+        and hv_result.stderr is not search('Certificate invalid')
+        and hv_result.stderr is not search('Host key verification failed'))
+    fail_msg: >-
+      {{ hv_name }} against {{ hv_kh }} (expected {{ hv_expect }}): rc={{ hv_result.rc }}
+      {{ hv_result.stderr_lines | reject('search', '^debug1: (Reading|Executing|Connecting|identity|Local|Remote|SSH2|compat)') | list }}
+    quiet: true

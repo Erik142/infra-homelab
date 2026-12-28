@@ -1,0 +1,37 @@
+---
+- name: Deploy the step-ca container
+  ansible.builtin.include_role:
+    name: container
+  vars:
+    container_name: "{{ step_ca_container_name }}"
+    container_quadlet_src: step-ca.container.j2
+
+# FR-64: reload the CA when its OIDC provisioner is Uninitialized (it started while
+# Pocket ID was down). Oneshot + timer, so not in hush_recovery_units.
+- name: Install the reload watchdog script
+  ansible.builtin.copy:
+    src: step-ca-reload-watchdog.py
+    dest: "{{ step_ca_watchdog_script_path }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the reload watchdog units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - step-ca-reload-watchdog.service
+    - step-ca-reload-watchdog.timer
+  register: step_ca_watchdog_units
+
+- name: Enable and start the reload watchdog timer
+  ansible.builtin.systemd:
+    name: step-ca-reload-watchdog.timer
+    enabled: true
+    state: started
+    daemon_reload: "{{ step_ca_watchdog_units is changed }}"
+  when: not ansible_check_mode

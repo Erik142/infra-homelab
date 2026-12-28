@@ -1,0 +1,27 @@
+---
+# Semaphore's short-lived SSH certificate on ops (roles semaphore_ssh_cert and
+# semaphore; reqs/ssh-certificates-step-ca.md FR-10..19). Not secret. The CA URL,
+# root fingerprint and Semaphore source list come from the shared contract
+# (ssh_ca.yml in this directory) through the role defaults.
+
+# Rollout phase P3 turns this on (after the CA, P1, and trust on every host, P2). One
+# switch for both sides: the issuance timer, and the Semaphore container's read-only
+# mount, ssh_config drop-in and host CA known_hosts. Apply both roles from the
+# workstation (--tags semaphore_ssh_cert,semaphore); the container restarts, so no
+# ControlPersist master opened before strict checking is reused.
+semaphore_ssh_cert_enabled: false
+semaphore_ssh_ca_enabled: "{{ semaphore_ssh_cert_enabled }}"
+
+# Published here, mounted read-only into the container at the same path.
+semaphore_ssh_cert_output_dir: /run/semaphore-ssh-cert
+semaphore_ssh_ca_dir: "{{ semaphore_ssh_cert_output_dir }}"
+
+# Retired or compromised host CA (or host) public keys that Semaphore must refuse, as
+# OpenSSH public key lines (`ssh-ed25519 AAAA...`, comment optional). Rendered as
+# `@revoked * <key>` in Semaphore's known_hosts. Add the old host CA key after a host CA
+# rotation and a decommissioned host's key after its revocation; see
+# docs/ssh-certificates-runbook.md. Apply with --tags semaphore.
+semaphore_ssh_ca_revoked_host_ca_keys: []
+
+# Only in ops' Vault and 1Password, never on nas (the CA holds only the encrypted key).
+semaphore_ssh_cert_provisioner_password: "{{ vault_semaphore_ssh_cert_provisioner_password | default('') }}"

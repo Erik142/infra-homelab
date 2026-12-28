@@ -1,0 +1,16 @@
+---
+galaxy_info:
+  role_name: step_ca
+  author: Erik Wahlberger
+  description: step-ca SSH certificate authority as a Podman Quadlet on the nas host.
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: opensuse
+      versions:
+        - "all"
+  galaxy_tags:
+    - ssh
+    - pki
+
+dependencies: []

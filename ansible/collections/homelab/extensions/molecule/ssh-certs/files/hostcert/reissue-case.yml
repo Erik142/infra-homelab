@@ -1,0 +1,69 @@
+---
+# One case of verify_hostcert.yml's test_host_cert_bootstrap_and_reissue (FR-27): put the
+# fixture in place (or remove the certificate), run the bootstrap like a workstation run,
+# and check that a new 30 d certificate for this host's key and names, signed by the
+# active host CA, is installed and that sshd presents it to new connections (FR-30).
+#
+# h_case: name, fixture (file in h_dir, or "absent"), reason (in the role's output),
+#         principals (expected), host_id (optional ssh_certificates_host_id override).
+- name: Put the fixture certificate in place ({{ h_case.name }})
+  ansible.builtin.copy:
+    src: "{{ h_dir }}/{{ h_case.fixture }}"
+    dest: "{{ h_cert }}"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0644"
+  when: h_case.fixture != 'absent'
+
+- name: Remove the host certificate ({{ h_case.name }})
+  ansible.builtin.file:
+    path: "{{ h_cert }}"
+    state: absent
+  when: h_case.fixture == 'absent'
+
+- name: Record the state before the bootstrap ({{ h_case.name }})
+  ansible.builtin.command: "{{ h_state }}"
+  register: h_case_before
+  changed_when: false
+
+- name: Run the bootstrap ({{ h_case.name }})
+  ansible.builtin.command:
+    argv: "{{ h_bootstrap + (['-e', {'ssh_certificates_host_id': h_case.host_id} | to_json] if h_case.host_id is defined else []) }}"
+  register: h_case_run
+  changed_when: false
+  failed_when: false
+  delegate_to: localhost
+  become: false
+
+- name: Record the state after the bootstrap ({{ h_case.name }})
+  ansible.builtin.command: "{{ h_state }}"
+  register: h_case_after
+  changed_when: false
+
+- name: Test_host_cert_bootstrap_and_reissue - a new 30 d certificate that sshd presents, case {{ h_case.name }}
+  vars:
+    h_old: "{{ h_case_before.stdout_lines[1] | from_json }}"
+    h_new: "{{ h_case_after.stdout_lines[1] | from_json }}"
+    h_reloads_before: "{{ h_case_before.stdout_lines[3].split()[1] | int }}"
+    h_reloads_after: "{{ h_case_after.stdout_lines[3].split()[1] | int }}"
+  ansible.builtin.assert:
+    that:
+      - h_case_run.rc == 0
+      - h_case_run.stdout is search('The host needs a new certificate:[^"]*' ~ h_case.reason)
+      - h_bootstrap_password not in (h_case_run.stdout ~ h_case_run.stderr)
+      - h_new.type == 'host'
+      - h_new.key_type == 'ssh-ed25519-cert-v01@openssh.com'
+      - h_new.principals | sort == h_case.principals | sort
+      - h_new.ca_fingerprint == h_host_ca_fp
+      - h_case_after.stdout_lines[4] == 'pubkey ' ~ h_host_key_fp
+      # BR-12: 30 d; step-ca backdates the start by a minute.
+      - h_new.valid_seconds >= 720 * 3600 - 60
+      - h_new.valid_seconds <= 720 * 3600 + 120
+      - h_new.serial != h_old.serial | default('')
+      # FR-30: the handler reloaded sshd once, and new connections get the new serial.
+      - h_reloads_after | int == h_reloads_before | int + 1
+      - h_case_after.stdout_lines[2] == 'presented ' ~ h_new.serial
+    fail_msg: >-
+      {{ h_case.name }}: rc={{ h_case_run.rc }} {{ h_case_run.stderr }} {{ h_case_run.stdout_lines[-30:] }}
+      before={{ h_case_before.stdout_lines }} after={{ h_case_after.stdout_lines }}

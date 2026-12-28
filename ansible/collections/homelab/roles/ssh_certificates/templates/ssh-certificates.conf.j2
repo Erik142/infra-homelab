@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+# SSH certificate trust (ssh_certificates role). Every certificate directive lives here (FR-58).
+# No Match block: the run checks with sshd -T that each value below is in effect (FR-59).
+TrustedUserCAKeys {{ ssh_certificates_user_ca_keys_file }}
+AuthorizedPrincipalsFile {{ ssh_certificates_principals_dir }}/%u
+{% if ssh_certificates_krl_confirmed | default(false) | bool %}
+RevokedKeys {{ ssh_certificates_krl_file }}
+{% endif %}
+{% if ssh_certificates_host_cert_present | default(false) | bool %}
+HostCertificate {{ ssh_certificates_host_certificate_file }}
+{% endif %}

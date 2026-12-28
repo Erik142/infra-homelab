@@ -1,0 +1,18 @@
+---
+# Fixed by the role, not inputs. The principal and key ID are fixed by the CA's
+# Semaphore template too; the script checks the issued certificate against it.
+semaphore_ssh_cert_principal: semaphore
+# Owner of the published private key (0400): the user the Semaphore image runs as, the
+# semaphore role's semaphore_uid on ops. Fixed by the image, not by the host, so not an
+# input (FR-17). Everything else in the output directory is root's.
+semaphore_ssh_cert_key_uid: 1001
+semaphore_ssh_cert_unit: semaphore-ssh-cert
+semaphore_ssh_cert_tmpfiles: /etc/tmpfiles.d/semaphore-ssh-cert.conf
+semaphore_ssh_cert_script: /usr/local/libexec/semaphore-ssh-cert-issue
+# Root-only: the issuance config and the provisioner password (outside every backup path).
+semaphore_ssh_cert_config_dir: /etc/semaphore-ssh-cert
+semaphore_ssh_cert_config_file: "{{ semaphore_ssh_cert_config_dir }}/issue.json"
+semaphore_ssh_cert_password_file: "{{ semaphore_ssh_cert_config_dir }}/provisioner.password"
+# systemd's StateDirectory= of the unit: CA root (pinned by fingerprint), lock, step's STEPPATH.
+semaphore_ssh_cert_state_dir: /var/lib/semaphore-ssh-cert
+semaphore_ssh_cert_root_file: "{{ semaphore_ssh_cert_state_dir }}/root_ca.crt"

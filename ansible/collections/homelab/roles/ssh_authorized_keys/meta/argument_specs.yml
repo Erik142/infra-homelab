@@ -1,7 +1,7 @@
 ---
 argument_specs:
   main:
-    short_description: Authorize one or more SSH public keys for manual and unattended access.
+    short_description: Authorize SSH public keys, a per-host break-glass key, and retire the static keys on request.
     options:
       ssh_authorized_keys_user:
         type: str
@@ -21,3 +21,17 @@ argument_specs:
           Public key lines to remove from the account. Matched on key type and
           body. The role fails before any change if a key is also in
           ssh_authorized_keys_list.
+      ssh_authorized_keys_break_glass_key:
+        type: str
+        required: false
+        default: ""
+        description: >-
+          This host's break-glass key, one bare Ed25519 public key line (no options),
+          always authorized. Empty or malformed makes the role fail before any change.
+      ssh_authorized_keys_retire_static_keys:
+        type: bool
+        required: false
+        default: false
+        description: >-
+          Retirement flag. true removes every key in ssh_authorized_keys_list (as if
+          revoked) and keeps only the break-glass key; false keeps them authorized.

@@ -1,0 +1,43 @@
+---
+# Rollback: stop the timer and any running issuance first, so no run starts or writes
+# while its files go. Then everything goes, the output directory with every published
+# private key included: Semaphore is back on its static key (P3 rollback). Nothing is
+# done on a host that never had the issuance.
+- name: Look for the issuance timer
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/{{ semaphore_ssh_cert_unit }}.timer"
+  register: semaphore_ssh_cert_timer_file
+
+- name: Stop and disable the issuance timer
+  ansible.builtin.systemd:
+    name: "{{ semaphore_ssh_cert_unit }}.timer"
+    enabled: false
+    state: stopped
+  when: semaphore_ssh_cert_timer_file.stat.exists and not ansible_check_mode
+
+# A oneshot that is still running is stopped (killed), so it cannot publish into the
+# directory removed below.
+- name: Stop a running issuance
+  ansible.builtin.systemd:
+    name: "{{ semaphore_ssh_cert_unit }}.service"
+    state: stopped
+  when: semaphore_ssh_cert_timer_file.stat.exists and not ansible_check_mode
+
+- name: Remove the issuance units, script, config, password, state and published keys
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "/etc/systemd/system/{{ semaphore_ssh_cert_unit }}.timer"
+    - "/etc/systemd/system/{{ semaphore_ssh_cert_unit }}.service"
+    - "{{ semaphore_ssh_cert_script }}"
+    - "{{ semaphore_ssh_cert_config_dir }}"
+    - "{{ semaphore_ssh_cert_state_dir }}"
+    - "{{ semaphore_ssh_cert_tmpfiles }}"
+    - "{{ semaphore_ssh_cert_output_dir }}"
+  register: semaphore_ssh_cert_removed
+
+- name: Reload systemd after removing the units
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: semaphore_ssh_cert_removed is changed and not ansible_check_mode

@@ -1,0 +1,18 @@
+# {{ ansible_managed }}
+# Retired host CA keys (@revoked, for every host), then the host CA keys (active, standby)
+# for every connection name of the managed hosts. Same lines as scripts/ssh-known-hosts.py
+# prints for the workstation.
+{% set ns = namespace(names=[]) %}
+{% for host in semaphore_ssh_ca_hosts.values() %}
+{% for name in host.connection_names + (host.connection_names_extra | default([], true)) %}
+{% if name not in ns.names %}
+{% set ns.names = ns.names + [name] %}
+{% endif %}
+{% endfor %}
+{% endfor %}
+{% for key in semaphore_ssh_ca_revoked_host_ca_keys | default([]) %}
+@revoked * {{ key.split()[:2] | join(' ') }}
+{% endfor %}
+{% for key in semaphore_ssh_ca_host_ca_keys %}
+@cert-authority {{ ns.names | join(',') }} {{ key.split()[:2] | join(' ') }}
+{% endfor %}

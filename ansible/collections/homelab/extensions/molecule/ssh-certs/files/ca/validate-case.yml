@@ -1,0 +1,41 @@
+---
+# One case of verify_ca.yml's "enabled with an empty input" test: the step_ca role's
+# input checks with every required input set to a dummy, except `v_case` (empty).
+# v_case "" is the control: nothing empty, so a later format check fails instead.
+- name: Run the role's input checks with this input empty {{ v_case | default('(none)', true) }}
+  block:
+    - name: Include the step_ca input checks
+      ansible.builtin.include_role:
+        name: wahlberger.homelab.step_ca
+        tasks_from: validate
+      vars:
+        step_ca_enabled: true
+        step_ca_owner_subject: "{{ '' if v_case == 'step_ca_owner_subject' else 'dummy' }}"
+        step_ca_owner_email: "{{ '' if v_case == 'step_ca_owner_email' else 'dummy' }}"
+        step_ca_owner_mac_address: "{{ '' if v_case == 'step_ca_owner_mac_address' else 'dummy' }}"
+        step_ca_oidc_client_id: "{{ '' if v_case == 'step_ca_oidc_client_id' else 'dummy' }}"
+        step_ca_oidc_client_secret: "{{ '' if v_case == 'step_ca_oidc_client_secret' else 'dummy' }}"
+        step_ca_oidc_configuration_endpoint: "{{ '' if v_case == 'step_ca_oidc_configuration_endpoint' else 'dummy' }}"
+        step_ca_root_fingerprint: "{{ '' if v_case == 'step_ca_root_fingerprint' else 'dummy' }}"
+        step_ca_root_certificate: "{{ '' if v_case == 'step_ca_root_certificate' else 'dummy' }}"
+        step_ca_intermediate_certificate: "{{ '' if v_case == 'step_ca_intermediate_certificate' else 'dummy' }}"
+        step_ca_intermediate_key: "{{ '' if v_case == 'step_ca_intermediate_key' else 'dummy' }}"
+        step_ca_intermediate_password: "{{ '' if v_case == 'step_ca_intermediate_password' else 'dummy' }}"
+        step_ca_ssh_user_ca_key: "{{ '' if v_case == 'step_ca_ssh_user_ca_key' else 'dummy' }}"
+        step_ca_ssh_user_ca_password: "{{ '' if v_case == 'step_ca_ssh_user_ca_password' else 'dummy' }}"
+        step_ca_ssh_host_ca_key: "{{ '' if v_case == 'step_ca_ssh_host_ca_key' else 'dummy' }}"
+        step_ca_ssh_host_ca_password: "{{ '' if v_case == 'step_ca_ssh_host_ca_password' else 'dummy' }}"
+        step_ca_ssh_user_ca_public_key: "{{ '' if v_case == 'step_ca_ssh_user_ca_public_key' else 'dummy' }}"
+        step_ca_ssh_host_ca_public_key: "{{ '' if v_case == 'step_ca_ssh_host_ca_public_key' else 'dummy' }}"
+        step_ca_semaphore_provisioner_key: "{{ {} if v_case == 'step_ca_semaphore_provisioner_key' else {'kty': 'EC'} }}"
+        step_ca_semaphore_provisioner_encrypted_key: "{{ '' if v_case == 'step_ca_semaphore_provisioner_encrypted_key' else 'dummy' }}"
+        step_ca_host_bootstrap_provisioner_key: "{{ {} if v_case == 'step_ca_host_bootstrap_provisioner_key' else {'kty': 'EC'} }}"
+        step_ca_host_bootstrap_provisioner_encrypted_key: "{{ '' if v_case == 'step_ca_host_bootstrap_provisioner_encrypted_key' else 'dummy' }}"
+
+    - name: Record that the input checks passed
+      ansible.builtin.set_fact:
+        v_validate_results: "{{ v_validate_results | default([]) + [{'case': v_case, 'msg': 'passed'}] }}"
+  rescue:
+    - name: Record the failure message
+      ansible.builtin.set_fact:
+        v_validate_results: "{{ v_validate_results | default([]) + [{'case': v_case, 'msg': ansible_failed_result.msg | default('')}] }}"

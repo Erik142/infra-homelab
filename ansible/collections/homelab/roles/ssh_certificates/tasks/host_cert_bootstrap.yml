@@ -1,0 +1,173 @@
+---
+# Workstation-only host certificate bootstrap through the host bootstrap provisioner
+# (FR-26, FR-27, FR-57, BR-12). Run: --tags ssh_certificates,ssh_host_cert_bootstrap.
+#
+# A new 30 d certificate is issued when the installed one is missing, unreadable, not
+# for this host's names or key, signed by another CA than the active host CA key, or
+# valid for less than 10 d (host_cert_inspect.yml). It needs no valid existing
+# certificate. A valid one is kept and nothing reaches the CA or 1Password.
+#
+# Signing happens on the delegate host (the workstation): the provisioner password goes
+# from `op read` to the step CLI's stdin there and never to the target, which only
+# receives the public certificate. --check reports a new certificate without issuing it.
+- name: Refuse the bootstrap while certificate trust is disabled
+  ansible.builtin.assert:
+    that: ssh_certificates_enabled | bool
+    fail_msg: >-
+      ssh_certificates_enabled is false on this host, so the run would roll back trust and
+      remove the host certificate. Enable trust first. Nothing was changed.
+    quiet: true
+
+- name: Refuse missing or malformed bootstrap inputs
+  ansible.builtin.assert:
+    that:
+      - ssh_certificates_host_principals | length > 0
+      - ssh_certificates_host_principals | reject('match', '^[A-Za-z0-9.:-]+\Z') | list | length == 0
+      - ssh_certificates_host_ca_key is match(ssh_certificates_ca_key_regex)
+      - ssh_certificates_ca_url is match('https://[^\s/]+(:[0-9]+)?/?\Z')
+      - ssh_certificates_ca_root_fingerprint is match(ssh_certificates_fingerprint_regex)
+      - ssh_certificates_bootstrap_delegate_host | length > 0
+    fail_msg: >-
+      The host certificate bootstrap needs this host's connection names
+      ({{ ssh_certificates_host_principals }}, from ssh_ca_hosts[{{ ssh_certificates_host_id }}]),
+      the active host CA key (ssh_certificates_host_ca_key), the CA URL and root fingerprint
+      and a delegate host. Fill ssh_ca_* in inventories/shared/ssh_ca.yml first. Nothing was changed.
+    quiet: true
+
+- name: Inspect the installed host certificate
+  ansible.builtin.import_tasks: host_cert_inspect.yml
+
+- name: Show why the host needs a new certificate
+  ansible.builtin.debug:
+    msg: "The host needs a new certificate: {{ ssh_certificates_host_cert_reasons | join('; ') }}"
+  when: ssh_certificates_host_cert_reasons | length > 0
+
+- name: Report the certificate a real run would issue
+  ansible.builtin.debug:
+    msg: >-
+      --check: a real run issues a {{ ssh_certificates_host_cert_validity }} host certificate for
+      {{ ssh_certificates_host_principals | join(', ') }} through {{ ssh_certificates_ca_url }}.
+  changed_when: true
+  when:
+    - ssh_certificates_host_cert_reasons | length > 0
+    - ansible_check_mode
+
+- name: Issue a new host certificate
+  when:
+    - ssh_certificates_host_cert_reasons | length > 0
+    - not ansible_check_mode
+  block:
+    # ssh_certificates_bootstrap_secret is a lazy role var: every reference runs `op read`
+    # again. Resolve it once per host into a fact; the check and the signing read the fact.
+    # Not cacheable (never written to a fact cache); cleared again in `always`.
+    - name: Read the bootstrap provisioner password once
+      ansible.builtin.set_fact:
+        ssh_certificates_bs_password: "{{ ssh_certificates_bootstrap_secret }}"
+      no_log: true
+
+    # The assert shows the expression, never the value.
+    - name: Refuse to issue without the bootstrap provisioner password
+      ansible.builtin.assert:
+        that: ssh_certificates_bs_password | length > 0
+        fail_msg: >-
+          No host bootstrap provisioner password: set ssh_ca_host_bootstrap_password_ref
+          (inventories/shared/ssh_ca.yml) to its op:// reference and unlock 1Password. Nothing was changed.
+        quiet: true
+
+    - name: Read the host's public key
+      ansible.builtin.slurp:
+        src: "{{ ssh_certificates_host_key_file }}.pub"
+      register: ssh_certificates_bs_pub
+
+    - name: Create a temporary directory on the delegate host
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: ssh_host_cert.
+      register: ssh_certificates_bs_tmp
+      delegate_to: "{{ ssh_certificates_bootstrap_delegate_host }}"
+      become: false
+
+    - name: Copy the host's public key to the delegate host
+      ansible.builtin.copy:
+        dest: "{{ ssh_certificates_bs_tmp.path }}/host.pub"
+        content: "{{ ssh_certificates_bs_pub.content | b64decode }}"
+        mode: "0600"
+      delegate_to: "{{ ssh_certificates_bootstrap_delegate_host }}"
+      become: false
+      changed_when: false
+
+    # step ca root refuses a root that does not have the pinned fingerprint.
+    - name: Fetch the CA root certificate on the delegate host
+      ansible.builtin.command:
+        argv: [step, ca, root, "{{ ssh_certificates_bs_tmp.path }}/root_ca.crt",
+               "--ca-url={{ ssh_certificates_ca_url }}", "--fingerprint={{ ssh_certificates_ca_root_fingerprint }}"]
+      delegate_to: "{{ ssh_certificates_bootstrap_delegate_host }}"
+      become: false
+      changed_when: false
+
+    - name: Sign the host key through the host bootstrap provisioner
+      ansible.builtin.command:
+        argv: >-
+          {{ [ 'step', 'ssh', 'certificate', ssh_certificates_host_principals[0],
+               ssh_certificates_bs_tmp.path ~ '/host.pub', '--host', '--sign' ]
+             + ssh_certificates_host_principals | map('regex_replace', '^', '--principal=') | list
+             + [ '--not-after=' ~ ssh_certificates_host_cert_validity,
+                 '--provisioner=' ~ ssh_certificates_bootstrap_provisioner,
+                 '--provisioner-password-file=/dev/stdin',
+                 '--ca-url=' ~ ssh_certificates_ca_url,
+                 '--root=' ~ ssh_certificates_bs_tmp.path ~ '/root_ca.crt', '--force' ] }}
+        stdin: "{{ ssh_certificates_bs_password }}"
+        stdin_add_newline: false
+      delegate_to: "{{ ssh_certificates_bootstrap_delegate_host }}"
+      become: false
+      changed_when: false
+      no_log: true
+
+    - name: Read the new certificate on the delegate host
+      ansible.builtin.slurp:
+        src: "{{ ssh_certificates_bs_tmp.path }}/host-cert.pub"
+      register: ssh_certificates_bs_cert
+      delegate_to: "{{ ssh_certificates_bootstrap_delegate_host }}"
+      become: false
+
+    - name: Install the new host certificate
+      ansible.builtin.copy:
+        dest: "{{ ssh_certificates_host_certificate_file }}"
+        content: "{{ ssh_certificates_bs_cert.content | b64decode }}"
+        owner: root
+        group: root
+        mode: "0644"
+        validate: ssh-keygen -L -f %s
+      register: ssh_certificates_host_cert_written
+      notify: Reload sshd for certificate trust
+
+  always:
+    - name: Forget the bootstrap provisioner password
+      ansible.builtin.set_fact:
+        ssh_certificates_bs_password: ""
+      no_log: true
+
+    - name: Remove the temporary directory on the delegate host
+      ansible.builtin.file:
+        path: "{{ ssh_certificates_bs_tmp.path }}"
+        state: absent
+      delegate_to: "{{ ssh_certificates_bootstrap_delegate_host }}"
+      become: false
+      when: ssh_certificates_bs_tmp.path is defined
+
+# The CA's template sets the names and validity. A certificate that still does not match
+# (for example ssh_ca_host_ca_key_active is not the key the CA signs with) would be
+# reissued on every run, so the run fails instead.
+- name: Inspect the new host certificate
+  ansible.builtin.import_tasks: host_cert_inspect.yml
+  # In order, right after the install: a handler would run after trust.yml.
+  when: ssh_certificates_host_cert_written is changed  # noqa: no-handler
+
+- name: Refuse a new certificate that does not match
+  ansible.builtin.assert:
+    that: ssh_certificates_host_cert_reasons | length == 0
+    fail_msg: >-
+      The CA issued a certificate that still does not match: {{ ssh_certificates_host_cert_reasons | join('; ') }}.
+      Check that ssh_ca_host_ca_key_active is the host CA key step-ca signs with.
+    quiet: true
+  when: ssh_certificates_host_cert_written is changed  # noqa: no-handler

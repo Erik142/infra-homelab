@@ -1,0 +1,15 @@
+---
+# Stop and remove the test sshd started by host-sshd.yml. Variable: hs_name.
+- name: Stop the test sshd ({{ hs_name }})
+  ansible.builtin.systemd:
+    name: "e2e-sshd-{{ hs_name }}.service"
+    state: stopped
+  failed_when: false
+
+- name: Remove the test sshd's files ({{ hs_name }})
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "/etc/ssh/e2e-sshd-{{ hs_name }}.conf"
+    - "/etc/systemd/system/e2e-sshd-{{ hs_name }}.service"

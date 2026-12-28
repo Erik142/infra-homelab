@@ -1,0 +1,15 @@
+---
+# Container-only overrides for the ssh-certs instance. Everything else comes from the
+# real inventories/nas group_vars (rendered into .generated/nas), including the shared
+# SSH CA contract. The throwaway CA's keys are set as facts by the converge playbooks.
+ansible_python_interpreter: /usr/bin/python3
+ansible_user: root
+ssh_certificates_enabled: true
+# The scenario CA listens on loopback (the contract names nas' real address). The
+# bootstrap signs on this instance: it is the only host with the step CLI and the CA's
+# provisioner password in the scenario (a workstation run signs on localhost).
+ssh_certificates_ca_url: https://127.0.0.1:9000
+ssh_certificates_bootstrap_delegate_host: ssh-certs-instance
+# The semaphore role's certificate tasks (converge_semaphore.yml) write here; verify reads
+# the same path. On ops it is podman_data_dir/semaphore.
+semaphore_data_dir: /opt/molecule-semaphore
