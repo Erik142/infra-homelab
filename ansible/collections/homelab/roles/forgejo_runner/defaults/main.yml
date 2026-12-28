@@ -28,9 +28,9 @@ forgejo_runner_cpu_quota: "200%"
 # actions run under it. Pinned by digest; Renovate tracks the digests through
 # the netcup entry in renovate.json. The podman image is built on the host from
 # forgejo_runner_podman_base_image (see the Containerfile template).
-forgejo_runner_ubuntu_image: "docker.io/library/node:26-bookworm@sha256:893ea48106e988a5f91e69629d6472600daa9d0494adf7db87eb0b886ce82255"
+forgejo_runner_ubuntu_image: "docker.io/library/node:26-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be"
 forgejo_runner_python_image: "docker.io/nikolaik/python-nodejs:python3.12-nodejs22@sha256:2e1cb6583d2ccf15f6c993d4d337a1fb4d46bc87558cef729b528e77e6b8a0da"
-forgejo_runner_node_image: "docker.io/library/node:26-bookworm@sha256:893ea48106e988a5f91e69629d6472600daa9d0494adf7db87eb0b886ce82255"
+forgejo_runner_node_image: "docker.io/library/node:26-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be"
 forgejo_runner_podman_base_image: "quay.io/podman/stable@sha256:2fb39ca923dd9e0ee33f9e319c3a107a2bfde022a6a31560cbd56a862821e7d3"
 forgejo_runner_podman_image: "localhost/ci-podman-node:1"
 # GitHub-hosted look-alike: Ubuntu with a populated tool cache (see
