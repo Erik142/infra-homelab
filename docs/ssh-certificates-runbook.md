@@ -148,7 +148,7 @@ ansible-playbook wahlberger.homelab.ci -i inventories/ci/hosts.yml --tags ssh_ce
    `--check` reports the certificate it would issue without issuing it.
 4. Run [Per-host verification](#per-host-verification). Then the second apply of the same command must report 0 changed.
 
-**Progress:** `ci` passed on 2026-12-28 (break-glass login, owner certificate from the Mac's ZeroTier address and from the LAN, refusal from `ops`, host certificate, second apply 0 changed). The LAN login needed `10.10.0.0/16` in the owner sources and two ZeroTier flow rules (LAN to `ci` port 22, and replies).
+**Progress:** `ci` passed on 2026-12-28 (break-glass login, owner certificate from the Mac's ZeroTier address and from the LAN, refusal from `ops`, host certificate, second apply 0 changed). The LAN login needed `10.10.0.0/16` in the owner sources and two ZeroTier flow rules (LAN to `ci` port 22, and replies). On `ops` the LAN login and the refusal (through `edge`, since `ops` allows no TCP forwarding and `ci` cannot reach it) passed the same day; the login from the Mac's ZeroTier address passed too.
 
 **Gate (per host):** break-glass login, `test_owner_cert_login` (LAN and Mac ZeroTier), refusal from another source, `test_host_cert_principals`, break-glass `known_hosts` check, second apply 0 changed.
 
@@ -326,7 +326,7 @@ Applied from the workstation, break-glass keys if needed (BR-06).
 
 ## ZeroTier rule and live test
 
-Rules live in ZeroTier Central, outside the repo (FR-50). Without the rule a member (say a compromised `edge`) could claim `10.243.163.88` or the Mac's address and defeat the owner source list (R6). The MikroTik member forwards LAN addresses and is exempt, so a compromised router equals a home LAN compromise (R9). Any other member that forwards foreign addresses would be dropped too.
+Rules live in ZeroTier Central, outside the repo (FR-50). Without the rule a member (say a compromised `edge`) could claim `10.243.163.88` or the Mac's address and defeat the owner source list (R6). The MikroTik member forwards LAN addresses and is exempt, so a compromised router equals a home LAN compromise (R9). The rule drops only frames claiming a trusted range (`10.243.0.0/16`, `10.10.0.0/16`): members that route other subnets (`192.168.86.0/24` behind the Borås member) must keep working. A rule without the `ipsrc` match cut that site off on 2026-12-28.
 
 Do this in P1 after the CA is up (the CA port is part of the test):
 
@@ -334,7 +334,8 @@ Do this in P1 after the CA is up (the CA port is part of the test):
 2. Add the rule right after the ethertype `drop`, above every `accept`, with the MikroTik member ID (10 hex digits) from Central. Placed before the closing `accept;` it never applies to traffic an earlier `accept` matched. If the network restricts members (as ours does for `ops` and `ci`), each host that renews its host certificate also needs an accept rule to the CA port on `nas` (`dport 9000`) and one for the replies (`sport 9000`), above that member's catch-all `drop`:
 
 ```
-drop not chr ipauth and not ztsrc <mikrotik-member-id>;
+drop not chr ipauth and ipsrc 10.243.0.0/16 and not ztsrc <mikrotik-member-id>;
+drop not chr ipauth and ipsrc 10.10.0.0/16 and not ztsrc <mikrotik-member-id>;
 ```
 
 3. `test_zerotier_source_spoof_refused` (live): as root on `edge`, send from `10.243.163.88`, and again from the Mac's address, on the ZeroTier interface to the ZeroTier address of `ops` and of `ci`, port 22 (for example: add the spoofed address to the ZeroTier interface and `nc -s <spoofed address> -w 5 -z <ops ZeroTier address> 22`; `TODO: verify` the commands). No TCP connection is established. Control: from `edge`'s own address the connection works. Remove the address afterwards.

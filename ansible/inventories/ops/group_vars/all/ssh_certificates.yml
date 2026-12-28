@@ -9,7 +9,7 @@
 # CA root and renewal units removed (FR-35). With trust on, the host certificate is
 # renewed daily; a workstation run with --tags ssh_certificates,ssh_host_cert_bootstrap
 # issues it (role README).
-ssh_certificates_enabled: false
+ssh_certificates_enabled: true
 
 # Revocation list (FR-23), rendered as a KRL: sshd refuses every entry. Serials and key
 # IDs apply to certificates of any CA. Forms (one per item):

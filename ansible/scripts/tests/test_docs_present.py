@@ -134,7 +134,9 @@ class RunbookTests(unittest.TestCase):
     def test_zerotier_rule_and_live_test(self) -> None:
         zt = section(self.text, "ZeroTier rule and live test")
         self.assertTrue(zt, "no `## ZeroTier rule and live test` section")
-        self.assertIn("drop not chr ipauth and not ztsrc", zt)
+        # Narrowed to the trusted ranges, so routed site subnets keep working.
+        for trusted in ("10.243.0.0/16", "10.10.0.0/16"):
+            self.assertIn(f"drop not chr ipauth and ipsrc {trusted} and not ztsrc", zt)
         for name in ("test_zerotier_source_spoof_refused", "test_zerotier_rule_keeps_lan_routes"):
             self.assertIn(name, zt)
         for port in ("22", "9000", "8000"):

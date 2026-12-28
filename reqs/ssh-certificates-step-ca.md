@@ -108,7 +108,7 @@ Clients and login notice
 - FR-39 [Must]: When a login uses a certificate, ssh-login-notify shall report the certificate key ID, serial and signing CA fingerprint for any key and CA type (`<TYPE>-CERT SHA256:<fp> ID <key id> (serial <n>) CA <TYPE> SHA256:<fp>`; today's parser ignores certificate log lines, so certificate logins would send no mail).
 
 ZeroTier
-- FR-50 [Must]: The ZeroTier network shall drop traffic whose source IP is not assigned to the sending member, except traffic from the MikroTik gateway member, which forwards LAN addresses (e.g. `drop not chr ipauth and not ztsrc <mikrotik-member-id>;`). Needs a live test; rules live in ZeroTier Central.
+- FR-50 [Must]: The ZeroTier network shall drop traffic whose source IP claims `10.243.0.0/16` or `10.10.0.0/16` but is not assigned to the sending member (other source ranges are routed sites and pass), except traffic from the MikroTik gateway member, which forwards LAN addresses (e.g. `drop not chr ipauth and ipsrc 10.243.0.0/16 and not ztsrc <mikrotik-member-id>;`, and the same for `10.10.0.0/16`). Needs a live test; rules live in ZeroTier Central.
 - FR-63 [Must]: With the FR-50 rule active, `ops` shall still reach `nas` on port 22, the CA port and the restic-server port 8000, and the Mac shall still reach `nas` over ZeroTier.
 
 CA rotation and revocation
