@@ -17,9 +17,9 @@ export ANSIBLE_VAULT_PASSWORD_FILE="$dummy"
 # root as a password file.
 export ANSIBLE_VAULT_IDENTITY_LIST="lint@$dummy"
 
-if [ ! -d collections/ansible_collections/wahlberger/homelab ]; then
-	ansible-galaxy collection install -r requirements.yml -p collections --force
-fi
+# Third-party collections. Without --force, ansible-galaxy does not contact Galaxy when
+# the installed copies already satisfy requirements.yml.
+ansible-galaxy collection install -r requirements.yml -p collections >/dev/null
 
 # Always refresh the installed copy of the homelab collection: lint and the syntax checks
 # read it, and a stale copy (CI caches it, keyed on galaxy.yml and the requirements only)
