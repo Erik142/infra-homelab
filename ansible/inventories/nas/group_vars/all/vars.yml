@@ -39,9 +39,10 @@ security_autoupdate_reboot_window_start: "03:00"
 security_autoupdate_reboot_strategy: "best-effort"
 # Snapper is the snapper role's job on the NAS, not the security role's.
 security_snapper_enabled: false
-# Password locking and the SSH login email stay off until decided on the NAS.
+# Password locking stays off until decided on the NAS.
 security_lock_passwords: false
-security_ssh_login_notify_enabled: false
+# SSH logins are reported to hush, so a break-glass login on the CA host is noticed.
+security_ssh_login_notify_enabled: true
 # The only account allowed to log in over SSH (the role asserts it is non-empty).
 security_ssh_allow_users:
   - erikwahlberger
