@@ -10,7 +10,7 @@
 # Pinned exact tag: the stable channel (2.48.8, docs.n8n.io/changelog). v3.x is
 # early access in the docs and a prerelease on GitHub, so it stays out until stable.
 # Do not use `latest`. Renovate proposes minor/patch bumps; majors stay manual.
-n8n_image: docker.io/n8nio/n8n:2.50.3
+n8n_image: docker.io/n8nio/n8n:2.50.20
 
 # Host layout under /mnt/containers (restic/btrbk-covered like the other containers):
 #   <n8n_data_dir>/n8n.env            root-only env file (encryption key)
