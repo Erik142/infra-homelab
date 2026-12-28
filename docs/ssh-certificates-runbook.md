@@ -115,7 +115,7 @@ Verification on `nas` and from the Mac (root fingerprint and URL from `inventori
 
 - `step ca health --ca-url https://nas.de.int.wahlberger.dev:9000 --root <root_ca.crt>` answers; `step ca provisioner list` shows exactly `owner`, `semaphore`, `host-bootstrap`, `sshpop`. The role's own post-start check already compares `/root/<fingerprint>`, `/ssh/roots` and `/provisioners`.
 - `test_ca_refuses_foreign_source`: `sudo firewall-cmd --list-rich-rules` shows exactly one accept rule per source (`10.10.0.0/16`, `10.243.0.0/16`) for port 9000, and `9000/tcp` is not in `firewall-cmd --list-ports`. The behavioural proof needs a source address routed to `nas` outside both ranges; `TODO: verify` which one is available (CI checks the configuration only).
-- Unit failure mail: `systemctl show -p OnFailure step-ca.service` names `notify-failure@step-ca.service`; send a test mail with `NOTIFY_CRASH_THRESHOLD=1 /usr/local/bin/notify-failure.sh step-ca.service` (after `set -a; . /etc/notify-failure/notify-failure.env; set +a` as root, see the `notify_failure` README). `step-ca.service` is in `hush_recovery_units`; the watchdog and issuance oneshots are not.
+- Unit failure mail: `systemctl show -p OnFailure step-ca.service` names `notify-failure@step-ca.service`; send a test mail with `systemd-run --wait --collect -p EnvironmentFile=/etc/notify-failure/notify-failure.env -p EnvironmentFile=/etc/hush/hook.env -E NOTIFY_CRASH_THRESHOLD=1 /usr/local/bin/notify-failure.sh step-ca.service` as root (the same environment files as `notify-failure@.service`). `step-ca.service` is in `hush_recovery_units`; the watchdog and issuance oneshots are not.
 - CA restart with `edge` down (FR-64): stop Pocket ID on `edge` (`systemctl stop pocket-id.service`, owner-approved, short), `systemctl restart step-ca.service` on `nas`, then `curl --cacert <root_ca.crt> https://127.0.0.1:9000/provisioners` on `nas` shows the `owner` provisioner `Uninitialized`; a Semaphore-provisioner certificate still issues. Start Pocket ID again; within 5 min (the watchdog runs every 4 min) `owner` is initialized and a login works. `TODO: verify` unit name and the watchdog on the real hosts.
 - Pocket ID login and contents: from the Mac (see [`README.md`](../README.md#how-i-log-in-now)) `step ssh login` completes, and `ssh-keygen -L -f` of the certificate shows type user, the single principal `owner`, key ID = your email, validity 12 h, `source-address` = the owner sources of all hosts plus the Mac's `/32`, extensions `permit-pty` and `permit-user-rc`. A request for 13 h is refused.
 - Key encryption inspection: `sudo head -n 1 /mnt/containers/step-ca/secrets/*` shows `-----BEGIN ENCRYPTED PRIVATE KEY-----` or `Proc-Type: 4,ENCRYPTED` (use `head -n 2`) for all three files; `sudo find /mnt/containers /mnt/data /mnt/backup -name '*password*'` finds no CA or provisioner password (they are in `/etc/step-ca/`, outside every btrbk source); neither the X.509 root key nor a standby key is on the host (FR-02, FR-03, FR-43).
@@ -329,7 +329,7 @@ Rules live in ZeroTier Central, outside the repo (FR-50). Without the rule a mem
 Do this in P1 after the CA is up (the CA port is part of the test):
 
 1. Save the current rules text from Central (for the revert).
-2. Add the rule before the closing `accept;`, with the MikroTik member ID (10 hex digits) from Central:
+2. Add the rule right after the ethertype `drop`, above every `accept`, with the MikroTik member ID (10 hex digits) from Central. Placed before the closing `accept;` it never applies to traffic an earlier `accept` matched. If the network restricts members (as ours does for `ops` and `ci`), each host that renews its host certificate also needs an accept rule to the CA port on `nas` (`dport 9000`) and one for the replies (`sport 9000`), above that member's catch-all `drop`:
 
 ```
 drop not chr ipauth and not ztsrc <mikrotik-member-id>;
@@ -339,7 +339,12 @@ drop not chr ipauth and not ztsrc <mikrotik-member-id>;
 4. `test_zerotier_rule_keeps_lan_routes` (live), FR-63: `ops` reaches `nas` on 22, 9000 (CA) and 8000 (restic server), for example `nc -z -w 5 nas.de.int.wahlberger.dev 22` and the other two; the Mac on ZeroTier only (off the home LAN) reaches `nas` on 22; a LAN host still reaches `ops` over ZeroTier (the MikroTik masquerades to `10.243.163.88`).
 5. If any live test fails, revert the rule in Central to the saved text before P2 and find the cause.
 
-Record date and result of both tests here: `TODO: not yet run`.
+Record date and result of both tests here:
+
+- 2026-12-28 `test_zerotier_source_spoof_refused`: passed. `edge` NATs its own ZeroTier traffic, so a socket bound to a spoofed address proves nothing; raw `AF_PACKET` SYNs were sent and captured on `ops` and `ci`. Only the control source (`edge`'s own address) arrived, none from the MikroTik's or the Mac's address.
+- 2026-12-28 `test_zerotier_rule_keeps_lan_routes`: partly. `ops` reaches `nas` on 22, 443, 8000 and 9000; `ci` and `edge` reach 9000; the Mac reaches `nas` 9000 from the LAN. Not run: the Mac on ZeroTier only reaching `nas` 22.
+
+Also 2026-12-28: CA restart with `edge`'s Pocket ID stopped passed (`owner` was `Uninitialized`, the watchdog reloaded it after Pocket ID returned).
 
 ## Restore test and drill record
 

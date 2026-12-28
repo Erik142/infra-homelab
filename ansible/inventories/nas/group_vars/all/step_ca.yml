@@ -7,7 +7,10 @@
 # Rollout phase P1 turns this on, after the key ceremony (P0) filled every value below.
 # While enabled, an empty value fails the run before any change, naming the variable.
 # Applied from the workstation only: Semaphore's nas template skips the step_ca tag.
-step_ca_enabled: false
+step_ca_enabled: true
+# 467, the role default, is uucp on nas.
+step_ca_account_uid: 462
+step_ca_account_gid: 462
 
 # --- Key ceremony output (scripts/ssh-ca-ceremony.py) -------------------------------
 # public/root_ca.crt and public/intermediate_ca.crt (PEM, block scalars).
@@ -74,7 +77,7 @@ step_ca_host_bootstrap_provisioner_encrypted_key: "eyJhbGciOiJQQkVTMi1IUzI1NitBM
 # Pocket ID client "step-ca": callback URL http://127.0.0.1:10000, restricted to the
 # owner's group (A3). Created in Pocket ID's UI (runbook).
 step_ca_oidc_configuration_endpoint: "https://id.wahlberger.dev/.well-known/openid-configuration"
-step_ca_oidc_client_id: ""
+step_ca_oidc_client_id: "c0e228fd-85c2-4378-b8a0-4c51395f8e79"
 step_ca_oidc_client_secret: "{{ vault_step_ca_oidc_client_secret | default('') }}"
 # The owner's Pocket ID subject (`sub` claim) and email (certificate key ID).
 step_ca_owner_subject: ""

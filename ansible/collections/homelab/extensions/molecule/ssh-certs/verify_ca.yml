@@ -412,17 +412,20 @@
     - name: Test_ca_container_hardening - host network, non-root, no privileges, pinned image (FR-51)
       vars:
         v_text: "{{ v_quadlet.content | b64decode }}"
+        # nas overrides the role default (467 is uucp there).
+        v_uid: "{{ step_ca_account_uid | default(467) }}"
       ansible.builtin.assert:
         that:
           - v_text is search('(?m)^Network=host$')
-          - v_text is search('(?m)^User=467$')
+          - v_text is search('(?m)^User=' ~ v_uid ~ '$')
           - v_text is search('(?m)^NoNewPrivileges=true$')
           - v_text is search('(?m)^DropCapability=ALL$')
           - v_text is search('(?m)^Image=\S+@sha256:[0-9a-f]{64}$')
-          - v_text is not search('(?m)^(PublishPort|Secret|AddCapability)=')
-          - v_proc.stdout is search('(?m)^Uid:\s+467\s+467\s+467\s+467$')
+          - v_text is not search('(?m)^(PublishPort|Secret)=')
+          - v_text | regex_findall('(?m)^AddCapability=.*$') == ['AddCapability=NET_BIND_SERVICE']
+          - v_proc.stdout is search('(?m)^Uid:(\s+' ~ v_uid ~ '){4}$')
           - v_proc.stdout is search('(?m)^CapEff:\s+0+$')
-          - v_proc.stdout is search('(?m)^CapBnd:\s+0+$')
+          - v_proc.stdout is search('(?m)^CapBnd:\s+0+400$')
           - v_proc.stdout is search('(?m)^NoNewPrivs:\s+1$')
         fail_msg: "{{ v_text }} {{ v_proc.stdout }}"
 

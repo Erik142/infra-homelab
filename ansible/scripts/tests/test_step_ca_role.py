@@ -142,7 +142,7 @@ def ports_of_rule(rule: str) -> tuple[int, int] | None:
 
 class Container(unittest.TestCase):
     def test_ca_container_hardening(self):
-        """FR-51, FR-01: host network, non-root User=, no new privileges, no capabilities, digest."""
+        """FR-51, FR-01: host network, non-root User=, no new privileges, only the binary's file capability, digest."""
         container = unit_section(QUADLET.read_text(), "Container")
         self.assertIn("Network=host", container)
         self.assertIn("NoNewPrivileges=true", container)
@@ -152,7 +152,9 @@ class Container(unittest.TestCase):
         self.assertEqual(users, ["User={{ step_ca_uid }}"])
         self.assertIn("Image={{ step_ca_image }}", container)
         self.assertEqual(role_defaults()["step_ca_image"], IMAGE)
-        self.assertFalse([line for line in container if line.startswith(("PublishPort=", "Secret=", "AddCapability="))])
+        self.assertFalse([line for line in container if line.startswith(("PublishPort=", "Secret="))])
+        added = [line for line in container if line.startswith("AddCapability=")]
+        self.assertEqual(added, ["AddCapability=NET_BIND_SERVICE"])
         # The role refuses a non-root id and an image without a digest at run time too.
         validate = (ROLE / "tasks" / "validate.yml").read_text()
         self.assertIn("@sha256:", validate)
@@ -277,10 +279,10 @@ class Secrets(unittest.TestCase):
             self.assertTrue(secrets.read_text().startswith("$ANSIBLE_VAULT;1.2;AES256;ca\n"))
         self.assertNotIn(".vault_pass_ca", (ANSIBLE / "ansible.cfg").read_text())
 
-    def test_nas_inventory_wires_vault_and_stays_off(self):
+    def test_nas_inventory_wires_vault_and_is_enabled(self):
         """Secrets come from vault_* names the example documents; P1 enables the CA."""
         step_ca = load(NAS / "step_ca.yml")
-        self.assertIs(step_ca["step_ca_enabled"], False)
+        self.assertIs(step_ca["step_ca_enabled"], True)
         example = load(NAS.parent.parent / "ca_vault.yml.example")
         text = (NAS / "step_ca.yml").read_text()
         for name in re.findall(r"\b(vault_step_ca_[a-z0-9_]+)", text):
