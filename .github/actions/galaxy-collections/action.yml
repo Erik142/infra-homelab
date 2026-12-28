@@ -1,0 +1,31 @@
+# Third-party Ansible collections for the lint and molecule jobs, from the cache when
+# possible: on a hit nothing contacts galaxy.ansible.com, so a Galaxy outage does not
+# fail CI. A miss (a requirements file changed, or GitHub evicted the entry) needs Galaxy.
+name: Galaxy collections
+description: Restore the Ansible collections, or install them and save the cache.
+runs:
+  using: composite
+  steps:
+    # One key for all jobs, so every job installs the same set. It ignores role changes:
+    # lint.sh and molecule.sh reinstall the homelab collection over the restored copy.
+    - id: cache
+      uses: actions/cache/restore@v6
+      with:
+        path: ansible/collections/ansible_collections
+        key: galaxy-${{ runner.os }}-${{ hashFiles('ansible/collections/homelab/galaxy.yml', 'ansible/requirements.yml', 'ansible/collections/homelab/extensions/molecule/requirements.yml') }}
+
+    - name: Install collections
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: ansible
+      run: |
+        ansible-galaxy collection install -r requirements.yml -p collections --force
+        ansible-galaxy collection install -r collections/homelab/extensions/molecule/requirements.yml -p collections --force
+
+    # Saved here, not at the end of the job: a failing test must not leave the cache cold.
+    # Parallel jobs race for the key; the losers only log a warning.
+    - if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ansible/collections/ansible_collections
+        key: ${{ steps.cache.outputs.cache-primary-key }}
