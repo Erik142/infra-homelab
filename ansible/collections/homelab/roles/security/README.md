@@ -100,9 +100,13 @@ the key ID cannot forge them. A login with a key in
 `security_ssh_login_notify_break_glass_keys` is mailed even from an ignored source,
 with "BREAK-GLASS" in the subject, the text and the HTML badge (FR-36).
 It is reported to Hush as service `ssh-break-glass`, which each host in the `hush`
-role's topology marks `always_notify`: sent at once, no AI triage, no quiet hours.
-A scheduled maintenance window still holds it, and a repeat within Hush's 15 minute
-dedupe window sends nothing.
+role's topology marks `always_notify`: no AI triage, no quiet hours. Hush can still
+delay it: a scheduled maintenance window holds it, so does the grace period after the
+host recovers from "down" (5 minutes, `nas` 10), and in an alert storm it arrives in
+the storm summary. The check name carries the source address (`ssh-login:<addr>`), so
+a further break-glass login from the same address within Hush's 15 minute dedupe
+window sends nothing, whatever the user or key. Each alert stays open in Hush until you
+close it ("Close" or "This was me").
 The mail has a text part and an HTML part. The HTML comes from
 `templates/login-email-template.html.j2` (deployed to
 `/etc/ssh-login-notify/email-template.html`, same look as the `reboot_notify`

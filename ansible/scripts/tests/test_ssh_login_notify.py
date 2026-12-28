@@ -31,6 +31,17 @@ def read_template(path):
     return re.sub(r"\{#.*?#\}\n?", "", path.read_text(encoding="utf-8"), flags=re.DOTALL)
 
 
+def inventory_hosts(node):
+    """Every host name under any "hosts" key of a YAML inventory."""
+    if not isinstance(node, dict):
+        return []
+    return [
+        name
+        for key, value in node.items()
+        for name in (value if key == "hosts" else inventory_hosts(value))
+    ]
+
+
 def load_module():
     spec = importlib.util.spec_from_file_location("ssh_login_notify", SCRIPT)
     module = importlib.util.module_from_spec(spec)
@@ -93,7 +104,7 @@ class TestLoginNotifyBreakGlassIsUrgent(unittest.TestCase):
         return run.call_args.args[0]
 
     def test_break_glass_login_is_posted_under_its_own_service(self):
-        self.assertEqual(self.post_argv(BREAK_GLASS_PUB)[-2:], ["ssh-login", "ssh-break-glass"])
+        self.assertEqual(self.post_argv(BREAK_GLASS_PUB)[-2:], ["ssh-login:203.0.113.9", "ssh-break-glass"])
 
     def test_ordinary_login_has_no_service(self):
         self.assertEqual(self.post_argv("")[-2:], ["ssh-login", ""])
@@ -102,8 +113,11 @@ class TestLoginNotifyBreakGlassIsUrgent(unittest.TestCase):
         defaults = yaml.safe_load((ROLE.parent / "hush" / "defaults" / "main.yml").read_text())
         hosts = defaults["hush_config"]["hosts"]
         for inventory in ("ci", "edge", "nas", "ops"):
-            with self.subTest(host=inventory):
-                (host,) = [h for h in hosts.values() if inventory in h.get("aliases", [])]
+            path = ROLE.parents[3] / "inventories" / inventory / "hosts.yml"
+            # The script posts the system hostname, which is the inventory name.
+            (name,) = inventory_hosts(yaml.safe_load(path.read_text()))
+            with self.subTest(host=name):
+                (host,) = [h for key, h in hosts.items() if name == key or name in h.get("aliases", [])]
                 service = host.get("services", {}).get(notify.BREAK_GLASS_SERVICE, {})
                 self.assertIs(service.get("always_notify"), True)
 
