@@ -1,0 +1,30 @@
+---
+argument_specs:
+  main:
+    short_description: Self-hosted RustDesk ID (hbbs) and relay (hbbr) server.
+    options:
+      rustdesk_server_image:
+        type: str
+        required: false
+        description: RustDesk server container image (pin a version).
+      rustdesk_server_data_dir:
+        type: path
+        required: false
+        description: Host directory for the keypair and peer database.
+      rustdesk_server_uid:
+        type: int
+        required: false
+        description: UID the containers run as.
+      rustdesk_server_gid:
+        type: int
+        required: false
+        description: GID the containers run as.
+      rustdesk_server_private_key:
+        type: str
+        required: true
+        no_log: true
+        description: Base64 ed25519 secret key (from Vault).
+      rustdesk_server_public_key:
+        type: str
+        required: true
+        description: Base64 ed25519 public key that clients pin (from Vault).

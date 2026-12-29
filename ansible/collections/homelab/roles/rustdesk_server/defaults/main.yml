@@ -1,0 +1,18 @@
+---
+# Default variables for the `rustdesk_server` role.
+
+# Both containers (hbbs, hbbr) run this image.
+rustdesk_server_image: docker.io/rustdesk/rustdesk-server:1.1.16
+
+# Holds the keypair and hbbs's SQLite peer database. Both containers mount it.
+rustdesk_server_data_dir: /opt/podman/rustdesk-server
+
+# Numeric ids the containers run as. The image has no user of its own and no host
+# account is needed; the ids only own the data directory.
+rustdesk_server_uid: 2121
+rustdesk_server_gid: 2121
+
+# REQUIRED: the server's ed25519 keypair, base64 encoded as RustDesk writes it.
+# Both come from Vault: clients need the public key to use the server.
+rustdesk_server_private_key: ""
+rustdesk_server_public_key: ""

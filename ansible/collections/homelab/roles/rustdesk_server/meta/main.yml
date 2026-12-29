@@ -1,0 +1,17 @@
+---
+galaxy_info:
+  role_name: rustdesk_server
+  author: Erik Wahlberger
+  description: Self-hosted RustDesk ID (hbbs) and relay (hbbr) server.
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: opensuse
+      versions:
+        - "all"
+  galaxy_tags:
+    - rustdesk
+    - remotedesktop
+    - podman
+
+dependencies: []

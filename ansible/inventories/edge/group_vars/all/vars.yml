@@ -41,6 +41,12 @@ firewall_allowed_services:
   - http
   - https
 firewall_zerotier_interface: ""
+# RustDesk (rustdesk_server role): NAT test, ID registration (tcp+udp) and relay.
+firewall_allowed_ports:
+  - 21115/tcp
+  - 21116/tcp
+  - 21116/udp
+  - 21117/tcp
 
 # --- Podman (podman role) ---------------------------------------------------
 # pinned: service data under /opt/podman (restic_backup covers it). The root filesystem
@@ -79,6 +85,10 @@ cloudflare_dns_cname_target: edge.de.wahlberger.dev
 cloudflare_dns_extra_a_records:
   - record: edge.de.int.wahlberger.dev
     value: "{{ vm_zt_ip }}"
+  # Public name of the RustDesk server. An A record: the role creates CNAMEs only
+  # for caddy_sites, and RustDesk does not go through Caddy.
+  - record: remote.wahlberger.dev
+    value: "{{ cloudflare_dns_ip }}"
 vm_zt_ip: "10.243.203.116"
 
 # --- Reverse proxy (caddy role) ---------------------------------------------
@@ -139,6 +149,12 @@ uptime_kuma_cookie_secret: "{{ vault_uptime_kuma_cookie_secret | default('') }}"
 # MUST be the existing value from the live instance. Do not generate a new one.
 pocket_id_encryption_key: "{{ vault_pocket_id_encryption_key | default('') }}"
 
+# --- RustDesk server (rustdesk_server role) ---------------------------------
+# With `-k _` the public key is what lets a client use the server, and this repo is public,
+# so both halves live in the Vault. Read it with: ansible-vault view <vault.yml>
+rustdesk_server_public_key: "{{ vault_rustdesk_server_public_key | default('') }}"
+rustdesk_server_private_key: "{{ vault_rustdesk_server_private_key | default('') }}"
+
 # --- Notifications (notify_failure, reboot_notify) --------------------------
 notify_failure_resend_api_key: "{{ vault_notify_failure_resend_api_key | default('') }}"
 # pinned: keep the existing hush source names so ops and the hush dashboard see no change.
@@ -153,6 +169,8 @@ notify_failure_state_units:
   - freshrss.service
   - oauth2-proxy.service
   - pocket-id.service
+  - rustdesk-hbbr.service
+  - rustdesk-hbbs.service
   - uptime-kuma.service
 
 # --- Backups (restic_backup role) -------------------------------------------
@@ -189,6 +207,8 @@ restic_backup_exclude:
   - "*.db"
   - "*.db-wal"
   - "*.db-shm"
+  # hbbs peer registrations: live database, and clients just register again.
+  - "db_v2.sqlite3*"
   - "*.partial"
 
 # --- Hush (hush_maintenance role) -------------------------------------------

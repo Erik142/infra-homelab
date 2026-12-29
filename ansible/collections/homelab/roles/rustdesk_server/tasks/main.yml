@@ -1,0 +1,53 @@
+---
+- name: Validate the RustDesk keypair is present
+  ansible.builtin.assert:
+    that:
+      - rustdesk_server_private_key is match('[A-Za-z0-9+/]{86}==$')
+      - rustdesk_server_public_key is match('[A-Za-z0-9+/]{43}=$')
+      # hbbs takes its public key from the last 32 bytes of the private key, not from .pub.
+      - (rustdesk_server_private_key | b64decode(encoding='latin-1'))[32:] | b64encode(encoding='latin-1') == rustdesk_server_public_key
+    fail_msg: >-
+      Set rustdesk_server_public_key in group_vars and provide the Vault secret
+      vault_rustdesk_server_private_key and _public_key (they must be a pair). See roles/rustdesk_server/README.md.
+    quiet: true
+
+- name: Ensure the RustDesk data directory exists
+  ansible.builtin.file:
+    path: "{{ rustdesk_server_data_dir }}"
+    state: directory
+    owner: "{{ rustdesk_server_uid }}"
+    group: "{{ rustdesk_server_gid }}"
+    mode: "0700"
+
+# `content` without a trailing newline, as hbbs writes the files itself.
+- name: Install the RustDesk keypair
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ rustdesk_server_data_dir }}/{{ item.name }}"
+    owner: "{{ rustdesk_server_uid }}"
+    group: "{{ rustdesk_server_gid }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - name: id_ed25519
+      content: "{{ rustdesk_server_private_key }}"
+      mode: "0600"
+    - name: id_ed25519.pub
+      content: "{{ rustdesk_server_public_key }}"
+      mode: "0644"
+  loop_control:
+    label: "{{ item.name }}"
+  no_log: true
+
+- name: Deploy the RustDesk relay container (hbbr)
+  ansible.builtin.include_role:
+    name: container
+  vars:
+    container_name: rustdesk-hbbr
+    container_quadlet_src: rustdesk-hbbr.container.j2
+
+- name: Deploy the RustDesk ID server container (hbbs)
+  ansible.builtin.include_role:
+    name: container
+  vars:
+    container_name: rustdesk-hbbs
+    container_quadlet_src: rustdesk-hbbs.container.j2

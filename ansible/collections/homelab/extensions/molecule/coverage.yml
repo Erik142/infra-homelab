@@ -92,6 +92,8 @@ roles:
     exclude: Podman containers; Samba inbox directory
   pocket_id:
     exclude: Podman container; public OIDC URL
+  rustdesk_server:
+    exclude: Podman Quadlets with host networking
   restic_server:
     exclude: Podman Quadlet; firewalld rich rules; /mnt/data check
   # Its certificate tasks (tasks_from: ssh_ca) run in ssh-certs (converge_semaphore.yml).

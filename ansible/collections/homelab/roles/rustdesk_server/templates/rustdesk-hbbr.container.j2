@@ -1,0 +1,34 @@
+[Unit]
+Description=RustDesk relay server (hbbr)
+After=network-online.target
+Wants=network-online.target
+OnFailure=notify-failure@%n.service
+
+[Container]
+ContainerName=rustdesk-hbbr
+Image={{ rustdesk_server_image }}
+# Host networking: a published port is DNATed past firewalld, and hbbs needs the
+# peers' real addresses for hole punching. Listens on 21117/tcp and 21119/tcp;
+# firewalld decides what is reachable.
+Network=host
+User={{ rustdesk_server_uid }}
+Group={{ rustdesk_server_gid }}
+NoNewPrivileges=true
+DropCapability=ALL
+# Internet-facing: abuse must not starve the other services on the host.
+PodmanArgs=--memory=256m --pids-limit=256
+# `:z` (shared label): hbbs and hbbr mount the same directory.
+Volume={{ rustdesk_server_data_dir }}:/root:z
+WorkingDir=/root
+# `-k _`: reject clients that do not present the server's public key.
+Exec=hbbr -k _
+# A new keypair changes this line, so the container role restarts the service.
+# Public key: {{ rustdesk_server_public_key }}
+
+[Service]
+# SIGTERM (143) is the normal stop of a container; systemd would count it as a failure and fire OnFailure=.
+SuccessExitStatus=143
+Restart=always
+
+[Install]
+WantedBy=default.target
