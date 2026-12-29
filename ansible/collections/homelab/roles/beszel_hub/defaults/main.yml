@@ -1,7 +1,7 @@
 ---
 # Default variables for the `beszel_hub` role.
 
-beszel_hub_image: docker.io/henrygd/beszel:0.21.2
+beszel_hub_image: docker.io/henrygd/beszel:0.22.0
 
 # Host directory for PocketBase data: database, uploads and the generated SSH keypair.
 # The keypair is the hub key that beszel_agent on every host trusts, so keep this
