@@ -1,6 +1,6 @@
 ---
 # Full configuration of the edge host (openSUSE Tumbleweed): the public
-# ingress for Pocket ID, FreshRSS, Beszel and Uptime Kuma. Replaced the Debian
+# ingress for Pocket ID, FreshRSS, Beszel and Uptime Kuma, plus the RustDesk server. Replaced the Debian
 # cloud host (cloud.wahlberger.dev).
 # Run from ansible/ (check mode first, always):
 #   ansible-playbook wahlberger.homelab.edge --check --diff
@@ -77,6 +77,10 @@
     # Pocket ID.
     - role: wahlberger.homelab.uptime_kuma
       tags: [uptime_kuma]
+    # RustDesk ID and relay server for remote support. Host networking, gated by
+    # firewall_allowed_ports.
+    - role: wahlberger.homelab.rustdesk_server
+      tags: [rustdesk_server]
     # Last: backs up what the roles above wrote under the Podman data dir.
     - role: wahlberger.homelab.restic_backup
       tags: [restic_backup]

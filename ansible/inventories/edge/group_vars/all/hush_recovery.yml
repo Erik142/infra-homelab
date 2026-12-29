@@ -14,6 +14,8 @@ hush_recovery_units:
   - freshrss.service
   - oauth2-proxy.service
   - pocket-id.service
+  - rustdesk-hbbr.service
+  - rustdesk-hbbs.service
   - ssh-login-notify.service
   - uptime-kuma.service
   - zerotier.service

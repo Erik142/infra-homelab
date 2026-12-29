@@ -32,6 +32,10 @@ vault_uptime_kuma_cookie_secret: ""
 vault_restic_backup_repo_password: ""
 vault_restic_backup_rest_server_password: ""
 
+# RustDesk server: base64 ed25519 keypair, see roles/rustdesk_server/README.md.
+vault_rustdesk_server_private_key: ""
+vault_rustdesk_server_public_key: ""
+
 # Grafana Cloud stack for the alloy role: push URLs, instance IDs and an access policy token
 # with the scopes logs:write and metrics:write. See roles/alloy/README.md.
 vault_alloy_loki_url: ""
