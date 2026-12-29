@@ -3,6 +3,14 @@ argument_specs:
   main:
     short_description: Deploys the Hush alerting service as a Podman Quadlet on the ops VM.
     options:
+      hush_reboot_windows:
+        type: list
+        elements: dict
+        description: One timer per entry that opens a Hush change window before a reboot window.
+        options:
+          name: {type: str, required: true}
+          on_calendar: {type: str, required: true}
+          hosts: {type: list, elements: str, required: true}
       hush_image:
         type: str
         required: true

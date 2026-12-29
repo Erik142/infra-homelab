@@ -1,0 +1,14 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Open the Hush change window for the {{ item.0.name }} reboots
+After=network-online.target hush.service
+Wants=network-online.target
+OnFailure=notify-failure-immediate@%n.service
+
+[Service]
+Type=oneshot
+# The token goes to curl on stdin, never on the command line. The window is
+# left to expire after one hour, the longest a change window may last.
+ExecStart=/bin/sh -ec 'printf "Authorization: Bearer %%s" "$(cat {{ hush_secrets_dir }}/hush_maintenance_ansible)" | curl -fsS --max-time 15 --retry 5 --retry-all-errors -H @- -H "Content-Type: application/json" -d "$$0" https://{{ hush_public_host }}/maintenance/windows' '{{ {"kind": "change", "duration_seconds": 3600, "reason": "weekly update reboot (" ~ item.0.name ~ ")", "scope": item.0.hosts | map("community.general.dict_kv", "host") | list} | to_json }}'
+# A success closes the problem an earlier failed run opened.
+ExecStartPost=-/usr/local/bin/hush-systemd-event ok %n

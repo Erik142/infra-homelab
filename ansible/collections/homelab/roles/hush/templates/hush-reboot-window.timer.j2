@@ -1,0 +1,10 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Weekly Hush change window before the {{ item.0.name }} reboots
+
+[Timer]
+OnCalendar={{ item.0.on_calendar }}
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
