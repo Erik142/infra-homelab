@@ -44,6 +44,17 @@ The container runs as uid 10001 (`Containerfile`). Port 8080 is published on
   sees Caddy as loopback. The Traefik network no longer applies.
 - Shadow mode has ended (2026-10-30); `hush_shadow_mode` is false.
 
+## Reboot windows
+
+Hush calls a reboot expected only when a maintenance window of kind `change`
+covered the host in the 15 minutes before; the cron `schedule` only holds
+alerts. `hush_reboot_windows` renders one timer per entry
+(`hush-reboot-window-<name>.timer`) that opens a one-hour change window from ops
+at or just before the start of the
+rebootmgr window. Timers of removed or renamed entries are deleted. The window expires on its own: whatever is
+still failing afterwards is notified. A reboot outside these windows is still
+reported as unexpected.
+
 ## Open points
 
 - **Secrets in Vault.** The twelve `vault_hush_*` keys are in the manifest and the

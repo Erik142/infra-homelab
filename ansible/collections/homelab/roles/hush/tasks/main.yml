@@ -226,6 +226,63 @@
     - not (hush_watched_restart | default(false) | bool)
   tags: [hush]
 
+# Opened from ops for all hosts, so the maintenance token stays on this host.
+- name: Deploy the reboot change window units
+  ansible.builtin.template:
+    src: "hush-reboot-window.{{ item.1 }}.j2"
+    dest: "/etc/systemd/system/hush-reboot-window-{{ item.0.name }}.{{ item.1 }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ hush_reboot_windows | product(['service', 'timer']) }}"
+  loop_control:
+    label: "{{ item.0.name }}.{{ item.1 }}"
+  tags: [hush]
+
+- name: Enable the reboot change window timers
+  ansible.builtin.systemd_service:
+    name: "hush-reboot-window-{{ item.name }}.timer"
+    enabled: true
+    state: started
+    daemon_reload: true
+  loop: "{{ hush_reboot_windows }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: not ansible_check_mode
+  tags: [hush]
+
+# A leftover timer would keep marking reboots of its old host list as expected.
+- name: Find deployed reboot change window timers
+  ansible.builtin.find:
+    paths: /etc/systemd/system
+    patterns: "hush-reboot-window-*.timer"
+  register: hush_reboot_window_timers
+  tags: [hush]
+
+- name: Disable reboot change window timers that are no longer listed
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: false
+    state: stopped
+  loop: "{{ hush_reboot_window_stale }}"
+  when: not ansible_check_mode
+  vars:
+    hush_reboot_window_stale: &stale >-
+      {{ hush_reboot_window_timers.files | map(attribute='path') | map('basename')
+         | difference(hush_reboot_windows | map(attribute='name')
+                      | map('regex_replace', '^', 'hush-reboot-window-')
+                      | map('regex_replace', '$', '.timer')) }}
+  tags: [hush]
+
+- name: Delete the units of reboot change windows that are no longer listed
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item.0 | splitext | first }}.{{ item.1 }}"
+    state: absent
+  loop: "{{ hush_reboot_window_stale | product(['timer', 'service']) }}"
+  vars:
+    hush_reboot_window_stale: *stale
+  tags: [hush]
+
 # Run the restart handlers now, so the restart happens inside the window.
 - name: Restart Hush now if its config, secrets or unit changed
   ansible.builtin.meta: flush_handlers

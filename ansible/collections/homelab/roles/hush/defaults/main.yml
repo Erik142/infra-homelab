@@ -67,6 +67,20 @@ hush_secret_names:
   - hush_n8n_webhook
   - hush_remediation_secret
 
+# --- Reboot change windows ----------------------------------------------------
+# Hush treats a reboot as expected only if a `change` window covered the host; the
+# cron schedule below holds alerts but does not count (HUSH-RULES-062). One timer
+# per entry opens such a window at or shortly before the start of the rebootmgr window. Keep
+# the times in step with security_autoupdate_reboot_window_start per inventory.
+hush_reboot_windows:
+  - name: nas
+    # Not 02:55: that time does not exist, or comes twice, on the DST Sundays.
+    on_calendar: "Sun *-*-* 03:00:00"
+    hosts: [nas.de.int.wahlberger.dev]
+  - name: vms
+    on_calendar: "Sun *-*-* 03:55:00"
+    hosts: [ops.de.wahlberger.dev, edge.de.wahlberger.dev, ci.de.wahlberger.dev]
+
 # --- Config (rendered to config.yaml) -----------------------------------------
 hush_timezone: Europe/Berlin
 hush_shadow_mode: false  # shadow mode ended 2026-10-30 after 5 days of decision logs
@@ -249,6 +263,12 @@ hush_config:
         scope:
           - {host: ops.de.wahlberger.dev}
           - {host: edge.de.wahlberger.dev}
+          - {host: ci.de.wahlberger.dev}
+      # The NAS rebootmgr window starts an hour earlier (inventories/nas).
+      reboot-sunday-nas:
+        cron: "0 3 * * 0"
+        for: 1h
+        scope:
           - {host: nas.de.int.wahlberger.dev}
   rules:
     dedupe: 15m
